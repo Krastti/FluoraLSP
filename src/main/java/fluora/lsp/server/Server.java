@@ -106,7 +106,79 @@ final class Server {
       phase = Phase.SHUTDOWN;
       return result(id, JsonNull.INSTANCE);
     }
-    return error(id, METHOD_NOT_FOUND, "Method not found");
+    return switch (method) {
+      case "textDocument/completion", "textDocument/hover", "textDocument/definition",
+          "textDocument/formatting", "textDocument/semanticTokens/full" ->
+          editorRequest(id, method, params);
+      default -> error(id, METHOD_NOT_FOUND, "Method not found");
+    };
+  }
+
+  private JsonObject editorRequest(JsonElement id, String method, JsonElement params) {
+    if (phase != Phase.RUNNING) {
+      return error(id, SERVER_NOT_INITIALIZED, "Server not initialized");
+    }
+    String uri = stringField(field(params, "textDocument"), "uri");
+    if (uri == null || uri.isEmpty()) {
+      return error(id, INVALID_PARAMS, "Expected document URI");
+    }
+    var document = documents.get(uri);
+    if (document == null) {
+      return error(id, INVALID_PARAMS, "Document is not open");
+    }
+    var source = document.source();
+    if (method.equals("textDocument/semanticTokens/full")) {
+      return result(id, object("data", EditorFeatures.semanticTokens(source, encoding)));
+    }
+    if (method.equals("textDocument/formatting")) {
+      var options = field(params, "options");
+      var tabSize = integer(field(options, "tabSize"));
+      var insertSpaces = field(options, "insertSpaces");
+      if (tabSize == null || tabSize < 1 || tabSize > 32 || insertSpaces == null
+          || !insertSpaces.isJsonPrimitive() || !insertSpaces.getAsJsonPrimitive().isBoolean()) {
+        return error(id, INVALID_PARAMS, "Expected formatting options with tabSize from 1 to 32");
+      }
+      var formatted = DocumentFormatter.format(source, insertSpaces.getAsBoolean() ? " ".repeat(tabSize) : "\t");
+      var edits = new JsonArray();
+      if (formatted != null) {
+        edits.add(object("range", range(source, new SourceRange(0, source.byteLength())), "newText", formatted));
+      }
+      return result(id, edits);
+    }
+    var position = field(params, "position");
+    var line = integer(field(position, "line"));
+    var character = integer(field(position, "character"));
+    int offset = line == null || character == null ? -1
+        : source.toOffset(new SourceText.Position(line, character), encoding);
+    if (offset < 0) {
+      return error(id, INVALID_PARAMS, "Invalid document position");
+    }
+    if (method.equals("textDocument/completion")) {
+      var items = new JsonArray();
+      for (var item : EditorFeatures.complete(source, offset, source.lineStart(line))) {
+        items.add(object("label", item.label(), "kind", item.kind()));
+      }
+      return result(id, items);
+    }
+    if (method.equals("textDocument/hover")) {
+      var help = EditorFeatures.hover(source, offset);
+      return result(id, help == null ? JsonNull.INSTANCE : object(
+          "contents", object("kind", "plaintext", "value", help.text()), "range", range(source, help.range())));
+    }
+    var target = EditorFeatures.importTarget(source, uri, offset);
+    var start = position(new SourceText.Position(0, 0));
+    return result(id, target == null ? JsonNull.INSTANCE :
+        object("uri", target, "range", object("start", start, "end", start)));
+  }
+
+  private JsonObject range(SourceText source, SourceRange range) {
+    var start = source.toPosition(range.startByte(), encoding);
+    var end = source.toPosition(range.endByte(), encoding);
+    return start == null || end == null ? null : object("start", position(start), "end", position(end));
+  }
+
+  private static JsonObject position(SourceText.Position position) {
+    return object("line", position.line(), "character", position.character());
   }
 
   private JsonObject initialize(JsonElement id, JsonElement params) {
@@ -136,7 +208,11 @@ final class Server {
     phase = Phase.AWAITING_INITIALIZED;
     return result(id, object(
         "capabilities", object("positionEncoding", encoding.name,
-            "textDocumentSync", object("openClose", true, "change", 1)),
+            "textDocumentSync", object("openClose", true, "change", 1),
+            "completionProvider", object(), "hoverProvider", true, "definitionProvider", true,
+            "documentFormattingProvider", true, "semanticTokensProvider",
+            object("legend", object("tokenTypes", EditorFeatures.TOKEN_TYPES, "tokenModifiers", new JsonArray()),
+                "full", true)),
         "serverInfo", object("name", "fluora-lsp")));
   }
 
@@ -219,13 +295,9 @@ final class Server {
       if (range == null) {
         range = new SourceRange(0, source.byteLength());
       }
-      var start = source.toPosition(range.startByte(), encoding);
-      var end = source.toPosition(range.endByte(), encoding);
-      if (start != null && end != null) {
-        entries.add(object("range", object(
-            "start", object("line", start.line(), "character", start.character()),
-            "end", object("line", end.line(), "character", end.character())),
-            "severity", 1, "source", "FluoraCore", "code", diagnostic.code(),
+      var location = range(source, range);
+      if (location != null) {
+        entries.add(object("range", location, "severity", 1, "source", "FluoraCore", "code", diagnostic.code(),
             "message", diagnostic.message()));
       }
     }

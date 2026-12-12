@@ -45,7 +45,9 @@ set(serverSources "${bindingSources}/server")
 configure_file("${serverSources}/BuildInfo.java.in" "generated/BuildInfo.java" @ONLY)
 add_jar(FluoraLspServer
     SOURCES
+      "${serverSources}/DocumentFormatter.java"
       "${serverSources}/DocumentStore.java"
+      "${serverSources}/EditorFeatures.java"
       "${serverSources}/JsonRpc.java"
       "${serverSources}/Main.java"
       "${serverSources}/Server.java"

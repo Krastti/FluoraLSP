@@ -22,6 +22,7 @@ final class SourceText {
 
   private final byte[] utf8;
   private final List<Line> lines = new ArrayList<>();
+  private final AnalysisResult analysis;
 
   SourceText(String text) {
     utf8 = text.getBytes(StandardCharsets.UTF_8);
@@ -36,14 +37,56 @@ final class SourceText {
       }
     }
     lines.add(new Line(start, utf8.length));
+    analysis = NativeAnalyzer.analyze(utf8, false);
   }
 
   AnalysisResult analyze() {
-    return NativeAnalyzer.analyze(utf8, false);
+    return analysis;
+  }
+
+  String slice(int start, int end) {
+    return new String(utf8, start, end - start, StandardCharsets.UTF_8);
+  }
+
+  int lineStart(int line) {
+    return lines.get(line).start();
+  }
+
+  boolean preservesStructure(String formatted) {
+    return NativeAnalyzer.preservesStructure(utf8, formatted.getBytes(StandardCharsets.UTF_8), false);
+  }
+
+  // Кодировка позиции задаёт ширину скаляра. Координата внутри скаляра недопустима
+  int toOffset(Position position, Encoding encoding) {
+    if (position.line() < 0 || position.line() >= lines.size() || position.character() < 0) {
+      return -1;
+    }
+    var line = lines.get(position.line());
+    int character = position.character();
+    int offset = line.start();
+    while (offset < line.end() && character > 0) {
+      int lead = Byte.toUnsignedInt(utf8[offset]);
+      int bytes = lead < 0x80 ? 1 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
+      character -= switch (encoding) {
+        case UTF8 -> bytes;
+        case UTF16 -> bytes == 4 ? 2 : 1;
+        case UTF32 -> 1;
+      };
+      offset += bytes;
+    }
+    return character == 0 ? offset : -1;
   }
 
   int byteLength() {
     return utf8.length;
+  }
+
+  // Для последовательных токенов считаем только новый отрезок строки
+  Position advance(Position previous, int previousOffset, int offset, Encoding encoding) {
+    if (offset > lines.get(previous.line()).end()) {
+      return toPosition(offset, encoding);
+    }
+    return new Position(previous.line(), previous.character() + width(previousOffset, offset, encoding));
   }
 
   // В LSP конец строки стоит перед переводом строки. Середина CRLF и скаляра недопустима
@@ -65,16 +108,20 @@ final class SourceText {
     if (offset > line.end() || (offset < utf8.length && (utf8[offset] & 0xC0) == 0x80)) {
       return null;
     }
+    return new Position(low, width(line.start(), offset, encoding));
+  }
+
+  private int width(int start, int end, Encoding encoding) {
     if (encoding == Encoding.UTF8) {
-      return new Position(low, offset - line.start());
+      return end - start;
     }
     int character = 0;
-    for (int i = line.start(); i < offset; ++i) {
+    for (int i = start; i < end; ++i) {
       int lead = Byte.toUnsignedInt(utf8[i]);
       if ((lead & 0xC0) != 0x80) {
         character += encoding == Encoding.UTF16 && lead >= 0xF0 ? 2 : 1;
       }
     }
-    return new Position(low, character);
+    return character;
   }
 }

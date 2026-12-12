@@ -15,9 +15,13 @@ public final class NativeAnalyzerTest {
   private static void parsesBothModesAndCopiesImports() {
     var imports = "using \"каталог/математика😀.flu\"\r\n"
         + "using native \"./absent.so\"\r\n";
+    int firstEnd = utf8(imports.substring(0, imports.indexOf('\r'))).length;
+    int secondStart = firstEnd + 2 + "using native ".length();
     var expected = List.of(
-        new ImportDirective(ImportDirective.Kind.USING, "каталог/математика😀.flu", null),
-        new ImportDirective(ImportDirective.Kind.USING_NATIVE, "./absent.so", null));
+        new ImportDirective(ImportDirective.Kind.USING, "каталог/математика😀.flu",
+            new SourceRange(6, firstEnd)),
+        new ImportDirective(ImportDirective.Kind.USING_NATIVE, "./absent.so",
+            new SourceRange(secondStart, utf8(imports).length - 2)));
     var main = NativeAnalyzer.analyze(utf8(imports + "print \"я😀\"\r\n"), false);
     check(main.status() == ParseStatus.COMPLETE && main.imports().equals(expected),
         "Main must preserve UTF-8 paths, import order and native markers");
@@ -25,16 +29,19 @@ public final class NativeAnalyzerTest {
         utf8(imports + "function square(x) -> x * x end\n"), true);
     check(library.status() == ParseStatus.COMPLETE && library.imports().equals(expected),
         "Library must accept functions and collect imports without loading them");
-    check(library.diagnostics().isEmpty() && library.tokens().isEmpty(),
-        "Successful parsing has no diagnostics or invented token ranges");
+    check(library.diagnostics().isEmpty() && library.tokens().get(1).equals(
+            new Token("String", expected.get(0).literalRange())),
+        "Successful parsing must locate the quoted path in UTF-8 bytes");
     check(NativeAnalyzer.analyze(utf8(imports.repeat(256)), true).imports().size() == 512,
         "Large import lists must fit within the JNI local reference frame");
   }
 
   private static void returnsLexerAndParserDiagnostics() {
     checkDiagnostic(NativeAnalyzer.analyze(utf8("print \"я😀"), false), Diagnostic.Stage.LEXER);
-    checkDiagnostic(NativeAnalyzer.analyze(utf8("print \"я😀\" +\r\n"), false),
-        Diagnostic.Stage.PARSER);
+    var parserError = NativeAnalyzer.analyze(utf8("print \"я😀\" +\r\n"), false);
+    checkDiagnostic(parserError, Diagnostic.Stage.PARSER);
+    check(parserError.tokens().contains(new Token("String", new SourceRange(6, 14))),
+        "A parser error must retain tokens from the current snapshot");
     checkDiagnostic(NativeAnalyzer.analyze(utf8("print 1\n"), true), Diagnostic.Stage.PARSER);
     check(NativeAnalyzer.analyze(utf8("print \"я😀\" + 1\r\n"), false).diagnostics().isEmpty(),
         "A fixed snapshot must clear the previous diagnostic");

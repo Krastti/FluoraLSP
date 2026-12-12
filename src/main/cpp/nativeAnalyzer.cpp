@@ -67,11 +67,95 @@ jbyteArray copyBytes(JNIEnv* env, std::string_view value) {
   return bytes;
 }
 
+const char* tokenKind(TokenType type) {
+#define FLUORA_TOKEN_KIND(name) case TokenType::name: return #name
+  switch (type) {
+    FLUORA_TOKEN_KIND(Remember);
+    FLUORA_TOKEN_KIND(Const);
+    FLUORA_TOKEN_KIND(Global);
+    FLUORA_TOKEN_KIND(Print);
+    FLUORA_TOKEN_KIND(Identifier);
+    FLUORA_TOKEN_KIND(Number);
+    FLUORA_TOKEN_KIND(String);
+    FLUORA_TOKEN_KIND(Plus);
+    FLUORA_TOKEN_KIND(Minus);
+    FLUORA_TOKEN_KIND(Star);
+    FLUORA_TOKEN_KIND(Slash);
+    FLUORA_TOKEN_KIND(Percent);
+    FLUORA_TOKEN_KIND(Equals);
+    FLUORA_TOKEN_KIND(EqualEqual);
+    FLUORA_TOKEN_KIND(BangEqual);
+    FLUORA_TOKEN_KIND(Less);
+    FLUORA_TOKEN_KIND(LessEqual);
+    FLUORA_TOKEN_KIND(Greater);
+    FLUORA_TOKEN_KIND(GreaterEqual);
+    FLUORA_TOKEN_KIND(LeftBracket);
+    FLUORA_TOKEN_KIND(RightBracket);
+    FLUORA_TOKEN_KIND(LeftBrace);
+    FLUORA_TOKEN_KIND(RightBrace);
+    FLUORA_TOKEN_KIND(LeftParen);
+    FLUORA_TOKEN_KIND(RightParen);
+    FLUORA_TOKEN_KIND(Newline);
+    FLUORA_TOKEN_KIND(EndOfFile);
+    FLUORA_TOKEN_KIND(When);
+    FLUORA_TOKEN_KIND(Otherwise);
+    FLUORA_TOKEN_KIND(Repeat);
+    FLUORA_TOKEN_KIND(While);
+    FLUORA_TOKEN_KIND(End);
+    FLUORA_TOKEN_KIND(For);
+    FLUORA_TOKEN_KIND(In);
+    FLUORA_TOKEN_KIND(Range);
+    FLUORA_TOKEN_KIND(Function);
+    FLUORA_TOKEN_KIND(Arrow);
+    FLUORA_TOKEN_KIND(Comma);
+    FLUORA_TOKEN_KIND(Return);
+    FLUORA_TOKEN_KIND(Increment);
+    FLUORA_TOKEN_KIND(Decrement);
+    FLUORA_TOKEN_KIND(PlusEquals);
+    FLUORA_TOKEN_KIND(MinusEquals);
+    FLUORA_TOKEN_KIND(Using);
+    FLUORA_TOKEN_KIND(Native);
+    FLUORA_TOKEN_KIND(Break);
+    FLUORA_TOKEN_KIND(Continue);
+    FLUORA_TOKEN_KIND(Struct);
+    FLUORA_TOKEN_KIND(Dot);
+  }
+#undef FLUORA_TOKEN_KIND
+  throw std::logic_error("Unknown Fluora token kind");
+}
+
+// Сопоставляем лексемы последовательно. Пропуски допустимы только для отступов и комментариев
+Array<jint> tokenRanges(std::string_view source, const Array<Token>& tokens) {
+  Array<jint> ranges;
+  std::size_t offset = 0;
+  for (const auto& token : tokens) {
+    while (offset < source.size()) {
+      if (source[offset] == ' ' || source[offset] == '\t') {
+        ++offset;
+      } else if (source.substr(offset).starts_with("//")) {
+        const auto end = source.find_first_of("\r\n", offset + 2);
+        offset = std::min(end, source.size());
+      } else {
+        break;
+      }
+    }
+    if (!source.substr(offset).starts_with(token.lexeme) ||
+        (token.type == TokenType::EndOfFile && offset != source.size())) {
+      return {};
+    }
+    ranges.push_back(static_cast<jint>(offset));
+    offset += token.lexeme.size();
+    ranges.push_back(static_cast<jint>(offset));
+  }
+  return ranges;
+}
+
 // Списки, строки и records создаёт Java из сырых данных одного разбора
 jobject makeResult(JNIEnv* env, jclass analyzerClass, const Parser::ParsedFile* parsed,
-                   const char* message, bool lexerError) {
+                   const char* message, bool lexerError, std::string_view source,
+                   const Array<Token>& tokens) {
   const auto factory = env->GetStaticMethodID(analyzerClass, "createResult",
-      "([BZ[[B[Z)Lfluora/lsp/AnalysisResult;");
+      "([BZ[[B[Z[Ljava/lang/String;[I)Lfluora/lsp/AnalysisResult;");
   checkJavaException(env);
 
   jbyteArray error = nullptr;
@@ -100,8 +184,31 @@ jobject makeResult(JNIEnv* env, jclass analyzerClass, const Parser::ParsedFile* 
     }
   }
 
+  const auto ranges = tokenRanges(source, tokens);
+  if (ranges.size() > static_cast<std::size_t>(std::numeric_limits<jsize>::max())) {
+    throw std::length_error("JNI token range array size overflow");
+  }
+  const auto stringClass = env->FindClass("java/lang/String");
+  checkJavaException(env);
+  const auto rangeCount = static_cast<jsize>(ranges.size());
+  const auto kinds = env->NewObjectArray(rangeCount / 2, stringClass, nullptr);
+  checkJavaException(env);
+  const auto offsets = env->NewIntArray(rangeCount);
+  checkJavaException(env);
+  if (rangeCount != 0) {
+    env->SetIntArrayRegion(offsets, 0, rangeCount, &ranges[0]);
+    checkJavaException(env);
+  }
+  for (jsize i = 0; i < rangeCount / 2; ++i) {
+    const auto kind = env->NewStringUTF(tokenKind(tokens[static_cast<std::size_t>(i)].type));
+    checkJavaException(env);
+    env->SetObjectArrayElement(kinds, i, kind);
+    checkJavaException(env);
+    env->DeleteLocalRef(kind);
+  }
   const jvalue args[] = {
-    {.l = error}, {.z = static_cast<jboolean>(lexerError)}, {.l = paths}, {.l = nativeImports}
+    {.l = error}, {.z = static_cast<jboolean>(lexerError)}, {.l = paths}, {.l = nativeImports},
+    {.l = kinds}, {.l = offsets}
   };
   const auto snapshot = env->CallStaticObjectMethodA(analyzerClass, factory, args);
   checkJavaException(env);
@@ -110,14 +217,15 @@ jobject makeResult(JNIEnv* env, jclass analyzerClass, const Parser::ParsedFile* 
 
 // Строгий разбор сообщает первую ошибку без позиции. Токены и AST живут только в этом вызове
 jobject analyze(JNIEnv* env, jclass analyzerClass, const std::string& source, Parser::SourceKind kind) {
+  Array<Token> tokens;
   bool lexerStage = true;
   try {
-    const auto tokens = Lexer::tokenize(source);
+    tokens = Lexer::tokenize(source);
     lexerStage = false;
     const auto parsed = Parser::parseFile(tokens, kind);
-    return makeResult(env, analyzerClass, &parsed, nullptr, false);
+    return makeResult(env, analyzerClass, &parsed, nullptr, false, source, tokens);
   } catch (const std::invalid_argument& error) {
-    return makeResult(env, analyzerClass, nullptr, error.what(), lexerStage);
+    return makeResult(env, analyzerClass, nullptr, error.what(), lexerStage, source, tokens);
   }
 }
 

@@ -80,6 +80,12 @@ class Client:
         assert params.get("version") == version, response
         return params["diagnostics"]
 
+    def request(self, method, params):
+        self.send(message("textDocument/" + method, identifier=10, params=params))
+        response = self.receive()
+        assert response["id"] == 10 and "result" in response, response
+        return response["result"]
+
     def shutdown(self):
         self.send(message("shutdown", identifier=100))
         assert self.receive() == {"jsonrpc": "2.0", "id": 100, "result": None}
@@ -108,6 +114,17 @@ def initialize(client, encoding=None):
     assert response["result"]["capabilities"] == {
         "positionEncoding": encoding or "utf-16",
         "textDocumentSync": {"openClose": True, "change": 1},
+        "completionProvider": {},
+        "hoverProvider": True,
+        "definitionProvider": True,
+        "documentFormattingProvider": True,
+        "semanticTokensProvider": {
+            "legend": {
+                "tokenTypes": ["keyword", "string", "number", "function", "struct"],
+                "tokenModifiers": [],
+            },
+            "full": True,
+        },
     }, response
 
 
@@ -209,6 +226,83 @@ def utf32_and_invalid_frames(client, directory):
     client.shutdown()
 
 
+def editor_features(client, directory, encoding):
+    initialize(client, encoding)
+    path = directory / "main.flu"
+    path.write_text("print 0")
+    uri = path.as_uri()
+    library = directory / "math lib.flu"
+    library.write_text("function square(x) -> x * x end")
+    doc = {"textDocument": {"uri": uri}}
+
+    def position(line, character):
+        return {**doc, "position": {"line": line, "character": character}}
+
+    options = {**doc, "options": {"tabSize": 2, "insertSpaces": True}}
+    text = ('using "math lib.flu"\r\n'
+            'using native "dummy"\r\n'
+            ' function local(x,y)->\r\n'
+            'when x>=- 1\r\n'
+            ' print "я😀" + 2\r\n'
+            'otherwise\r\n'
+            'print x+y // keep + as written\r\n'
+            'end\r\n'
+            'return x+y\r\n'
+            'end\r\n'
+            'print local(1,2)')
+    client.send(open_document(uri, 1, text))
+    assert client.expect_diagnostics(uri, 1) == []
+    assert client.request("definition", position(0, 9)) == {
+        "uri": library.as_uri(),
+        "range": {bound: {"line": 0, "character": 0} for bound in ("start", "end")},
+    }
+    assert client.request("definition", position(1, 15)) is None
+    assert {"label": "local", "kind": 3} in client.request("completion", position(10, 8))
+    assert client.request("completion", position(4, 8)) == []
+    assert client.request("completion", position(6, 18)) == []
+    assert client.request("hover", position(2, 11))["contents"]["value"] == "function local(x,y)"
+    assert "выводит" in client.request("hover", position(4, 2))["contents"]["value"]
+
+    data = client.request("semanticTokens/full", doc)["data"]
+    decoded = []
+    line = col = 0
+    for i in range(0, len(data), 5):
+        delta_line, delta_col, length, kind, modifiers = data[i:i+5]
+        line += delta_line
+        col = delta_col if delta_line else col + delta_col
+        decoded.append((line, col, length, kind, modifiers))
+    string_length = {"utf-8": 8, "utf-16": 5, "utf-32": 4}[encoding]
+    assert (2, 10, 5, 3, 0) in decoded, decoded
+    assert (4, 7, string_length, 1, 0) in decoded, decoded
+    assert (4, 10 + string_length, 1, 2, 0) in decoded, decoded
+
+    formatted = ('using "math lib.flu"\r\n'
+                 'using native "dummy"\r\n'
+                 'function local(x, y) ->\r\n'
+                 '  when x >= -1\r\n'
+                 '    print "я😀" + 2\r\n'
+                 '  otherwise\r\n'
+                 '    print x+y // keep + as written\r\n'
+                 '  end\r\n'
+                 '  return x + y\r\n'
+                 'end\r\n'
+                 'print local(1, 2)')
+    edits = client.request("formatting", options)
+    assert len(edits) == 1 and edits[0]["newText"] == formatted, edits
+    assert edits[0]["range"]["end"] == {"line": 10, "character": 16}, edits
+    assert path.read_text() == "print 0"
+    client.send(change_document(uri, 2, {"text": formatted}))
+    assert client.expect_diagnostics(uri, 2) == []
+    assert client.request("formatting", options) == []
+
+    client.send(change_document(uri, 3, {"text": "fu"}))
+    assert_parser_error(client.expect_diagnostics(uri, 3), 0, 2)
+    assert client.request("completion", position(0, 2)) == [{"label": "function", "kind": 14}]
+    assert client.request("formatting", options) == []
+    assert client.request("semanticTokens/full", doc) == {"data": []}
+    client.shutdown()
+
+
 def invalid_header(client, _directory):
     client.send(b"Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}")
     client.expect_error(None, -32700)
@@ -255,6 +349,8 @@ if __name__ == "__main__":
     run(command, lifecycle)
     run(command, utf8_and_native)
     run(command, utf32_and_invalid_frames)
+    for encoding in ("utf-8", "utf-16", "utf-32"):
+        run(command, lambda client, directory: editor_features(client, directory, encoding))
     run(command, invalid_header, framing_error=True)
     run(command, truncated_body, framing_error=True)
     run(command, exit_without_shutdown)

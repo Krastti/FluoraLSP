@@ -24,21 +24,35 @@ public final class NativeAnalyzer {
 
   // JNI передаёт обычный UTF-8. Java декодирует строки и владеет данными снимка
   private static AnalysisResult createResult(
-      byte[] errorUtf8, boolean lexerError, byte[][] pathsUtf8, boolean[] nativeImports) {
+      byte[] errorUtf8, boolean lexerError, byte[][] pathsUtf8, boolean[] nativeImports,
+      String[] tokenKinds, int[] offsets) {
+    var tokens = new ArrayList<Token>(tokenKinds.length);
+    for (int i = 0; i < tokenKinds.length; ++i) {
+      tokens.add(new Token(tokenKinds[i], new SourceRange(offsets[2 * i], offsets[2 * i + 1])));
+    }
     if (errorUtf8 != null) {
       var stage = lexerError ? Diagnostic.Stage.LEXER : Diagnostic.Stage.PARSER;
       var diagnostic = new Diagnostic(lexerError ? "lexer" : "parser", stage,
           new String(errorUtf8, StandardCharsets.UTF_8), null);
-      return new AnalysisResult(ParseStatus.FAILED, List.of(diagnostic), List.of(),
+      return new AnalysisResult(ParseStatus.FAILED, List.of(diagnostic), tokens,
           List.of(), List.of(), List.of(), List.of(), List.of());
     }
 
     var imports = new ArrayList<ImportDirective>(pathsUtf8.length);
+    // Успешный разбор гарантирует порядок директив и их расположение перед инструкциями
+    int nextToken = 0;
     for (int i = 0; i < pathsUtf8.length; ++i) {
       var kind = nativeImports[i] ? ImportDirective.Kind.USING_NATIVE : ImportDirective.Kind.USING;
-      imports.add(new ImportDirective(kind, new String(pathsUtf8[i], StandardCharsets.UTF_8), null));
+      while (nextToken < tokens.size() && tokens.get(nextToken).kind().equals("Newline")) {
+        ++nextToken;
+      }
+      var literal = nextToken + (nativeImports[i] ? 2 : 1);
+      var range = literal < tokens.size() && tokens.get(nextToken).kind().equals("Using")
+          && tokens.get(literal).kind().equals("String") ? tokens.get(literal).range() : null;
+      imports.add(new ImportDirective(kind, new String(pathsUtf8[i], StandardCharsets.UTF_8), range));
+      nextToken = literal + 1;
     }
-    return new AnalysisResult(ParseStatus.COMPLETE, List.of(), List.of(),
+    return new AnalysisResult(ParseStatus.COMPLETE, List.of(), tokens,
         List.of(), List.of(), List.of(), List.of(), imports);
   }
 }

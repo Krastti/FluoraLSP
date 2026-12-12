@@ -4,12 +4,15 @@
     "methods": [
       {
         "name": "createResult",
-        "parameterTypes": ["byte[]", "boolean", "byte[][]", "boolean[]"]
+        "parameterTypes": ["byte[]", "boolean", "byte[][]", "boolean[]", "java.lang.String[]", "int[]"]
       }
     ]
   },
   { "name": "byte[]" },
   { "name": "byte[][]" },
+  { "name": "java.lang.String" },
+  { "name": "java.lang.String[]" },
+  { "name": "int[]" },
   { "name": "java.lang.NullPointerException", "methods": [{"name": "<init>", "parameterTypes": ["java.lang.String"]}] },
   { "name": "java.lang.IllegalStateException", "methods": [{"name": "<init>", "parameterTypes": ["java.lang.String"]}] },
   { "name": "java.lang.OutOfMemoryError", "methods": [{"name": "<init>", "parameterTypes": ["java.lang.String"]}] }

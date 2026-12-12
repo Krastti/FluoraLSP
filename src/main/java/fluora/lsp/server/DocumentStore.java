@@ -8,6 +8,10 @@ final class DocumentStore {
 
   private final Map<String, Document> documents = new HashMap<>();
 
+  Document get(String uri) {
+    return documents.get(uri);
+  }
+
   Document open(String uri, int version, String text) {
     if (documents.containsKey(uri)) {
       return null;
