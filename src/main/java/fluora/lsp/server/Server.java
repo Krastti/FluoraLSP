@@ -222,7 +222,9 @@ final class Server {
       var start = source.toPosition(range.startByte(), encoding);
       var end = source.toPosition(range.endByte(), encoding);
       if (start != null && end != null) {
-        entries.add(object("range", object("start", start, "end", end),
+        entries.add(object("range", object(
+            "start", object("line", start.line(), "character", start.character()),
+            "end", object("line", end.line(), "character", end.character())),
             "severity", 1, "source", "FluoraCore", "code", diagnostic.code(),
             "message", diagnostic.message()));
       }

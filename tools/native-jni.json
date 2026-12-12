@@ -1,0 +1,16 @@
+[
+  {
+    "name": "fluora.lsp.NativeAnalyzer",
+    "methods": [
+      {
+        "name": "createResult",
+        "parameterTypes": ["byte[]", "boolean", "byte[][]", "boolean[]"]
+      }
+    ]
+  },
+  { "name": "byte[]" },
+  { "name": "byte[][]" },
+  { "name": "java.lang.NullPointerException", "methods": [{"name": "<init>", "parameterTypes": ["java.lang.String"]}] },
+  { "name": "java.lang.IllegalStateException", "methods": [{"name": "<init>", "parameterTypes": ["java.lang.String"]}] },
+  { "name": "java.lang.OutOfMemoryError", "methods": [{"name": "<init>", "parameterTypes": ["java.lang.String"]}] }
+]
