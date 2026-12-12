@@ -1,7 +1,7 @@
 name: Test native Fluora LSP
 on:
   push:
-    branches: [packaging/native-preview, 'release/lsp-*']
+    branches: [main, packaging/native-preview, 'release/lsp-*']
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -13,6 +13,7 @@ permissions:
   contents: read
 jobs:
   test:
+    if: github.ref != 'refs/heads/main' || contains(github.event.head_commit.message, '[publish-prerelease]')
     strategy:
       fail-fast: false
       matrix:
@@ -87,11 +88,11 @@ jobs:
   draft-prerelease:
     needs: release-bundle
     if: >-
-      startsWith(github.ref, 'refs/heads/release/lsp-') &&
-      ((github.event_name == 'workflow_dispatch' && inputs.draft_prerelease) ||
-       (github.event_name == 'push' &&
-        (contains(github.event.head_commit.message, '[draft-prerelease]') ||
-         contains(github.event.head_commit.message, '[publish-prerelease]'))))
+      (github.ref == 'refs/heads/main' && github.event_name == 'push' &&
+       contains(github.event.head_commit.message, '[publish-prerelease]')) ||
+      (startsWith(github.ref, 'refs/heads/release/lsp-') &&
+       ((github.event_name == 'workflow_dispatch' && inputs.draft_prerelease) ||
+        (github.event_name == 'push' && contains(github.event.head_commit.message, '[draft-prerelease]'))))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -106,11 +107,15 @@ jobs:
       - name: Prepare the prerelease
         env:
           GH_TOKEN: ${{ github.token }}
-          PUBLISH_PRERELEASE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-prerelease]') }}
+          PUBLISH_PRERELEASE: ${{ github.ref == 'refs/heads/main' }}
         shell: bash
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#release/lsp-}"
+          if [[ "$PUBLISH_PRERELEASE" == "true" ]]; then
+            version="$(jq -er .version clients/vscode/package.json)"
+          else
+            version="${GITHUB_REF_NAME#release/lsp-}"
+          fi
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           notes="docs/releases/$version.md"
           test -s "$notes"
