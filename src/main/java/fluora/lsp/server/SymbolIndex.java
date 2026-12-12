@@ -113,6 +113,32 @@ final class SymbolIndex {
     return List.copyOf(values.values());
   }
 
+  // Поддерживаем только прямой вызов локального конструктора, не вычисляя выражения и потоки значений
+  List<String> fieldsOf(String name, int position) {
+    var scope = local.scopeAt(position);
+    var binding = resolve(new Use(name, new SourceRange(position, position), scope, false, false, null));
+    if (binding == null || !binding.uri().equals(local.uri) || !binding.unconditional()
+        || binding.visibleFrom() > position || local.conditionalWrites
+            .getOrDefault(binding.scope(), Set.of()).contains(name)) {
+      return List.of();
+    }
+    if (binding.kind() == Kind.VARIABLE && binding.scope() == local.root
+        && (inFunction(scope) || local.possibleGlobalWrites.contains(name))) {
+      return List.of();
+    }
+    var constructor = local.constructors.get(binding.range().startByte());
+    if (constructor == null || incompleteImports || callableCount(constructor) != 1) {
+      return List.of();
+    }
+    var target = preceding(local.root.names.get(constructor.name()), constructor.range().startByte(), false, true);
+    var fields = target == null ? null : local.structFields.get(target.range().startByte());
+    if (fields == null || fields.end == local.source.byteLength()
+        || fields.end >= constructor.range().startByte()) {
+      return List.of();
+    }
+    return List.copyOf(fields.names.keySet());
+  }
+
   Symbol declarationAt(SourceRange range) {
     return local.declarations.get(range.startByte());
   }
@@ -341,6 +367,10 @@ final class SymbolIndex {
     final Map<Integer, Symbol> declarations = new HashMap<>();
     final List<Use> uses = new ArrayList<>();
     final List<Problem> problems = new ArrayList<>();
+    final Map<Integer, Scope> structFields = new HashMap<>();
+    final Map<Integer, Use> constructors = new HashMap<>();
+    final Map<Scope, Set<String>> conditionalWrites = new HashMap<>();
+    final Set<String> possibleGlobalWrites = new HashSet<>();
 
     Local(String uri, SourceText source, AnalysisResult analysis) {
       this.uri = uri;
@@ -352,6 +382,11 @@ final class SymbolIndex {
       var regions = analysis.status() == ParseStatus.COMPLETE
           ? List.of(new SourceRange(0, source.byteLength())) : analysis.validRegions();
       var tokens = analysis.tokens();
+      for (int i = 0; i + 1 < tokens.size(); ++i) {
+        if (kind(tokens, i).equals("Global") && kind(tokens, i + 1).equals("Identifier")) {
+          possibleGlobalWrites.add(text(tokens.get(i + 1)));
+        }
+      }
       var verified = new ArrayList<Token>();
       int first = 0;
       for (var region : regions) {
@@ -436,6 +471,7 @@ final class SymbolIndex {
       if (initial.equals("Struct") && kind(line, 1).equals("Identifier")) {
         define(scope, line.get(1), Kind.STRUCT, boundary, null, null);
         var fields = new Scope(scope, next, source.byteLength(), Kind.STRUCT);
+        structFields.put(line.get(1).range().startByte(), fields);
         scopes.add(fields);
         stack.push(new Frame(fields, initial));
         return;
@@ -489,6 +525,13 @@ final class SymbolIndex {
         } else if (owner != null) {
           define(owner, token, initial.equals("Const") ? Kind.CONSTANT : Kind.VARIABLE,
               boundary, null, null, unconditional);
+          if (!unconditional) {
+            conditionalWrites.computeIfAbsent(owner, ignored -> new HashSet<>()).add(name);
+          } else if (isDirectConstructor(line)) {
+            var callable = line.get(3);
+            constructors.put(token.range().startByte(), new Use(text(callable), callable.range(),
+                scope, true, false, null));
+          }
         } else {
           problems.add(new Problem("duplicate-declaration", "Имя уже связано через global: " + name,
               token.range(), null));
@@ -581,6 +624,22 @@ final class SymbolIndex {
     private String text(Token token) {
       return source.slice(token.range().startByte(), token.range().endByte());
     }
+  }
+
+  private static boolean isDirectConstructor(List<Token> line) {
+    if (!kind(line, 2).equals("Equals") || !kind(line, 3).equals("Identifier")
+        || !kind(line, 4).equals("LeftParen")) {
+      return false;
+    }
+    int depth = 0;
+    for (int i = 4; i < line.size(); ++i) {
+      if (kind(line, i).equals("LeftParen")) {
+        ++depth;
+      } else if (kind(line, i).equals("RightParen") && --depth == 0) {
+        return i == line.size() - 1;
+      }
+    }
+    return false;
   }
 
   private static int indexOf(List<Token> tokens, String value, int start) {
