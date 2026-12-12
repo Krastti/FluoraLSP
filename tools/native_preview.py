@@ -45,6 +45,11 @@ def main():
             "-cp", os.pathsep.join(map(str, jars)), "fluora.lsp.server.Main", "-o", "fluora-lsp"
         ]
         if windows:
+            # GraalVM 25 loads JNI through LoadLibraryA; use a UTF-8 process code page
+            # so that the packaged DLL also loads from non-ASCII installation paths
+            manifest = ROOT / "tools/windows-native.manifest"
+            command[1:1] = ["-H:NativeLinkerOption=/MANIFEST:EMBED",
+                            f"-H:NativeLinkerOption=/MANIFESTINPUT:{manifest}"]
             cmd = Path(os.environ["SystemRoot"]) / "System32/cmd.exe"
             command = [str(cmd), "/d", "/c", "call", *command]
         subprocess.run(command, cwd=bindir, check=True)
