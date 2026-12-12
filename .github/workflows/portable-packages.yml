@@ -27,10 +27,8 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
-        with:
-          distribution: temurin
-          java-version: '21'
+      - name: Install pinned Eclipse Temurin
+        run: python tools/prepare_jdk.py ${{ matrix.platform }}
       - name: Configure (Unix)
         if: runner.os != 'Windows'
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
