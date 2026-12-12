@@ -1,0 +1,43 @@
+{
+  "name": "fluora-lsp",
+  "displayName": "Fluora LSP",
+  "description": "Language client for the Fluora language server.",
+  "version": "0.1.0",
+  "publisher": "krastti",
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "fluora",
+        "aliases": ["Fluora"],
+        "extensions": [".flu"]
+      }
+    ],
+    "configuration": {
+      "title": "Fluora LSP",
+      "properties": {
+        "fluora.serverPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Path to the installed Fluora LSP launcher. Leave empty to resolve the launcher from PATH."
+        }
+      }
+    }
+  },
+  "dependencies": {
+    "vscode-languageclient": "9.0.1"
+  },
+  "scripts": {
+    "package": "npx --yes @vscode/vsce@3.6.1 package --allow-missing-repository --skip-license"
+  }
+}
