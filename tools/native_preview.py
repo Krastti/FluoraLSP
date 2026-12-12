@@ -1,0 +1,81 @@
+"""Compile a GraalVM native preview and test it without any Java installation."""
+
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+windows = sys.platform == "win32"
+
+
+def main():
+    platform = sys.argv[1]
+    staging = ROOT / "staging/server"
+    dist = ROOT / "native-dist"
+    dist.mkdir(exist_ok=True)
+    name = f"fluora-lsp-0.1.0-dev-{platform}-native"
+    jdk = Path(os.environ["JAVA_HOME"])
+    jars = sorted((staging / "share/java").glob("*.jar"))
+    if len(jars) != 3:
+        raise RuntimeError("Expected server, binding, and Gson JARs")
+
+    with tempfile.TemporaryDirectory(prefix="fluora-native-") as workdir:
+        work = Path(workdir)
+        payload = work / name
+        bindir = payload / "bin"
+        bindir.mkdir(parents=True)
+        executable = "fluora-lsp.exe" if windows else "fluora-lsp"
+        compiler = jdk / "bin" / ("native-image.cmd" if windows else "native-image")
+        command = [
+            str(compiler), "--no-fallback", "--parallelism=2",
+            f"-H:JNIConfigurationFiles={ROOT / 'tools/native-jni.json'}",
+            "-cp", os.pathsep.join(map(str, jars)), "fluora.lsp.server.Main", "-o", "fluora-lsp"
+        ]
+        if windows:
+            cmd = Path(os.environ["SystemRoot"]) / "System32/cmd.exe"
+            command = [str(cmd), "/d", "/c", "call", *command]
+        subprocess.run(command, cwd=bindir, check=True)
+        library_dir = staging / ("bin" if windows else "lib")
+        (library,) = library_dir.glob("*fluora_lsp_jni.*")
+        shutil.copyfile(library, bindir / library.name)
+        shutil.copytree(ROOT / "clients/neovim", payload / "editors/neovim")
+        licenses = payload / "licenses"
+        licenses.mkdir()
+        shutil.copyfile(ROOT / "external/Fluora/LICENSE", licenses / "FluoraCore-MIT.txt")
+        shutil.copyfile(ROOT / "tools/Gson-LICENSE.txt", licenses / "Gson-Apache-2.0.txt")
+        if (jdk / "legal").is_dir():
+            shutil.copytree(jdk / "legal", licenses / "GraalVM", dirs_exist_ok=True)
+        (payload / "README.md").write_text(
+            "# Fluora LSP Native Preview\n\n"
+            "Распакуй папку и передай редактору путь к файлу в bin. "
+            "Оставь нативную библиотеку рядом с ним. Java ставить не нужно.\n",
+            encoding="utf-8",
+        )
+        archive = Path(shutil.make_archive(str(dist / name), "zip" if windows else "gztar", work, name))
+        extracted = work / "unpacked preview"
+        shutil.unpack_archive(archive, extracted)
+        binary = extracted / name / "bin" / executable
+        env = os.environ.copy()
+        env["JAVA_HOME"] = str(work / "missing-java")
+        env["PATH"] = str(work / "no-system-tools")
+        version = subprocess.check_output([str(binary), "--version"], env=env, text=True)
+        print(version, end="")
+        if not version.startswith("fluora-lsp 0.1.0-dev (FluoraCore 0f5744e6aa82)"):
+            raise RuntimeError(f"Unexpected version: {version}")
+        subprocess.run([str(binary), "--check-core"], env=env, check=True)
+        subprocess.run([sys.executable, str(ROOT / "tests/stdio/lifecycleTest.py"), str(binary)],
+                       env=env, check=True)
+        for file in (extracted / name).rglob("*"):
+            if file.suffix == ".jar" or file.name in {"java", "java.exe", "runtime"}:
+                raise RuntimeError(f"Unexpected Java distribution file: {file}")
+    sha = hashlib.sha256(archive.read_bytes()).hexdigest()
+    archive.with_name(archive.name + ".sha256").write_text(f"{sha}  {archive.name}\n", encoding="ascii")
+
+
+if __name__ == "__main__":
+    main()
