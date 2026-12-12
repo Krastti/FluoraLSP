@@ -34,16 +34,30 @@ final class EditorFeatures {
       Map.entry("Break", "Завершает ближайший цикл."),
       Map.entry("Continue", "Переходит к следующей итерации ближайшего цикла."));
 
-  record Suggestion(String label, int kind) {}
+  private static final Map<String, String> BLOCKS = Map.of(
+      "function", "function ${1:name}(${2:x}) ->\n\treturn ${3:0}\nend$0",
+      "when", "when ${1:1 < 2}\n\t$0\nend",
+      "repeat", "repeat while ${1:1 < 2}\n\t$0\nend",
+      "for", "for ${1:i} in range(${2:10})\n\t$0\nend");
+
+  record Suggestion(String label, int kind, String filterText, String newText, SourceRange edit, boolean snippet) {
+    Suggestion(String label, int kind) {
+      this(label, kind, null, null, null, false);
+    }
+  }
   record Help(String text, SourceRange range) {}
 
   private EditorFeatures() {}
 
-  static List<Suggestion> complete(SourceText source, SymbolIndex symbols, int offset, int lineStart) {
+  static List<Suggestion> complete(SourceText source, SymbolIndex symbols, int offset,
+                                   int lineStart, int lineEnd, boolean snippets) {
     int prefixStart = offset;
     int gapStart = lineStart;
-    String previousKind = "";
-    for (var token : source.analyze().tokens()) {
+    int previous = -1;
+    int prefixEnd = offset;
+    var tokens = source.analyze().tokens();
+    for (int i = 0; i < tokens.size(); ++i) {
+      var token = tokens.get(i);
       var range = token.range();
       if (range.startByte() > offset) {
         break;
@@ -51,6 +65,7 @@ final class EditorFeatures {
       if ((token.kind().equals("Identifier") || KEYWORDS.containsKey(token.kind()))
           && offset <= range.endByte() && range.startByte() >= lineStart) {
         prefixStart = range.startByte();
+        prefixEnd = range.endByte();
         break;
       }
       if (token.kind().equals("String") && contains(range, offset)) {
@@ -59,14 +74,17 @@ final class EditorFeatures {
       if (range.endByte() <= offset && range.startByte() >= lineStart
           && !token.kind().equals("EndOfFile")) {
         gapStart = range.endByte();
-        previousKind = token.kind();
+        previous = i;
       }
     }
     var gap = source.slice(gapStart, offset);
-    if (previousKind.equals("Dot") || gap.contains("//") || gap.contains("\"")) {
+    if (gap.contains("//") || gap.contains("\"")) {
       return List.of();
     }
     var prefix = source.slice(prefixStart, offset);
+    if (previous >= 0 && tokens.get(previous).kind().equals("Dot")) {
+      return completeFields(source, symbols, tokens, previous, prefix, new SourceRange(prefixStart, prefixEnd));
+    }
     var context = source.completionContext(prefixStart);
     var candidates = new LinkedHashMap<String, Suggestion>();
     for (String permitted : context) {
@@ -90,7 +108,32 @@ final class EditorFeatures {
         }
       }
     }
+    if (snippets && offset == prefixEnd && source.slice(lineStart, prefixStart).isBlank()
+        && source.slice(offset, lineEnd).isBlank()) {
+      for (var entry : BLOCKS.entrySet()) {
+        String keyword = entry.getKey();
+        if (context.contains(keyword) && keyword.startsWith(prefix)) {
+          String label = (keyword.equals("repeat") ? "repeat while" : keyword) + " … end";
+          candidates.put(label, new Suggestion(label, 15, keyword, entry.getValue(),
+              new SourceRange(prefixStart, offset), true));
+        }
+      }
+    }
     return candidates.values().stream().sorted(Comparator.comparing(Suggestion::label)).toList();
+  }
+
+  private static List<Suggestion> completeFields(SourceText source, SymbolIndex symbols,
+      List<fluora.lsp.Token> tokens, int dot, String prefix, SourceRange edit) {
+    if (dot == 0 || !tokens.get(dot - 1).kind().equals("Identifier")
+        || (dot >= 2 && tokens.get(dot - 2).kind().equals("Dot"))) {
+      return List.of();
+    }
+    var receiver = tokens.get(dot - 1).range();
+    return symbols.fieldsOf(source.slice(receiver.startByte(), receiver.endByte()), receiver.startByte()).stream()
+        .filter(field -> field.startsWith(prefix))
+        .sorted()
+        .map(field -> new Suggestion(field, 5, null, field, edit, false))
+        .toList();
   }
 
   static Help hover(SourceText source, SymbolIndex symbols, int offset) {
