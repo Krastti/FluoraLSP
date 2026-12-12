@@ -1,6 +1,7 @@
 """Build and smoke-test a distributable archive from the CMake install tree."""
 
 import hashlib
+import os
 import pathlib
 import shutil
 import subprocess
@@ -15,7 +16,8 @@ def launcher_command(installation):
     on_windows = sys.platform == "win32"
     launcher = installation / "bin" / ("fluora-lsp.cmd" if on_windows else "fluora-lsp")
     if on_windows:
-        return ["cmd.exe", "/d", "/c", "call", str(launcher)]
+        cmd = pathlib.Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe"
+        return [str(cmd), "/d", "/c", "call", str(launcher)]
     return [str(launcher)]
 
 
