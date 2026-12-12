@@ -1,0 +1,3 @@
+[submodule "external/Fluora"]
+	path = external/Fluora
+	url = https://github.com/Krastti/Fluora.git

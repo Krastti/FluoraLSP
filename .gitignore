@@ -1,0 +1,9 @@
+.idea/
+.codegraph/
+cmake-build-*/
+build*/
+out/
+CMakeUserPresets.json
+compile_commands.json
+node_modules/
+*.vsix
