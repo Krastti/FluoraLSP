@@ -32,7 +32,8 @@ def main():
         executable = "fluora-lsp.exe" if windows else "fluora-lsp"
         compiler = jdk / "bin" / ("native-image.cmd" if windows else "native-image")
         command = [
-            str(compiler), "--no-fallback", "--parallelism=2",
+            str(compiler), "--no-fallback", "--parallelism=2", "-march=compatibility",
+            "--enable-native-access=ALL-UNNAMED",
             f"-H:JNIConfigurationFiles={ROOT / 'tools/native-jni.json'}",
             "-cp", os.pathsep.join(map(str, jars)), "fluora.lsp.server.Main", "-o", "fluora-lsp"
         ]
@@ -43,13 +44,26 @@ def main():
         library_dir = staging / ("bin" if windows else "lib")
         (library,) = library_dir.glob("*fluora_lsp_jni.*")
         shutil.copyfile(library, bindir / library.name)
-        shutil.copytree(ROOT / "clients/neovim", payload / "editors/neovim")
+        editor = payload / "editors/neovim"
+        shutil.copytree(ROOT / "clients/neovim", editor)
+        instructions = editor / "README.md"
+        text = instructions.read_text(encoding="utf-8")
+        text = text.replace("установленный `fluora-lsp` и Java 17+", "распакованный нативный `fluora-lsp`")
+        text = text.replace(
+            "Установи сервер в `out/lsp` из корня Fluora-LSP. ",
+            "Распакуй архив релиза целиком и используй запускатель из его папки `bin`. ",
+        )
+        text = text.replace("fluora-lsp.cmd", "fluora-lsp.exe").replace("запускателю `.cmd`", "запускателю `.exe`")
+        instructions.write_text(text, encoding="utf-8")
         licenses = payload / "licenses"
         licenses.mkdir()
         shutil.copyfile(ROOT / "external/Fluora/LICENSE", licenses / "FluoraCore-MIT.txt")
         shutil.copyfile(ROOT / "tools/Gson-LICENSE.txt", licenses / "Gson-Apache-2.0.txt")
         if (jdk / "legal").is_dir():
             shutil.copytree(jdk / "legal", licenses / "GraalVM", dirs_exist_ok=True)
+        for notice in ("LICENSE", "NOTICE"):
+            if (jdk / notice).is_file():
+                shutil.copyfile(jdk / notice, licenses / f"GraalVM-{notice}.txt")
         (payload / "README.md").write_text(
             "# Fluora LSP Native Preview\n\n"
             "Распакуй папку и передай редактору путь к файлу в bin. "
