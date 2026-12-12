@@ -1,7 +1,7 @@
 name: Test native Fluora LSP
 on:
   push:
-    branches: [packaging/native-preview]
+    branches: [packaging/native-preview, 'release/lsp-*']
     tags: ['v*']
   workflow_dispatch:
 permissions:
@@ -19,12 +19,15 @@ jobs:
           - runner: macos-15
             platform: macos-arm64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           submodules: recursive
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
       - uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37
         with:
           java-version: '25.0.2'
@@ -37,9 +40,41 @@ jobs:
       - run: cmake --build build --config Release --parallel 2
       - run: ctest --test-dir build -C Release --output-on-failure
       - run: cmake --install build --config Release --prefix staging/server
+      - run: node --test clients/vscode/tests/launch.test.js
       - run: python tools/native_preview.py ${{ matrix.platform }}
+      - run: npm ci --ignore-scripts --no-audit --no-fund --prefix clients/vscode/tests
+      - name: Install VS Code test display (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb xauth
+      - name: Smoke-test installed VSIX on Linux
+        if: runner.os == 'Linux'
+        run: xvfb-run -a node clients/vscode/tests/run.js "$(find native-dist -name '*.vsix' -type f)"
+      - name: Smoke-test installed VSIX on Windows
+        if: runner.os == 'Windows'
+        run: node clients/vscode/tests/run.js (Get-ChildItem native-dist -Filter '*.vsix').FullName
+      - name: Smoke-test installed VSIX on macOS
+        if: runner.os == 'macOS'
+        run: node clients/vscode/tests/run.js "$(find native-dist -name '*.vsix' -type f)"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: native-preview-${{ matrix.platform }}
           path: native-dist/*
+          if-no-files-found: error
+  release-bundle:
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: native-preview-*
+          path: release-bundle
+          merge-multiple: true
+      - run: python tools/release_checksums.py release-bundle
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fluora-lsp-native-release
+          path: release-bundle/*
           if-no-files-found: error

@@ -17,6 +17,7 @@ import com.google.gson.JsonParseException;
 import fluora.lsp.SourceRange;
 import java.io.IOException;
 import java.nio.charset.CharacterCodingException;
+import java.util.ArrayDeque;
 
 final class Server {
   private static final int PARSE_ERROR = -32700;
@@ -28,7 +29,9 @@ final class Server {
   private enum Phase { INITIAL, AWAITING_INITIALIZED, RUNNING, SHUTDOWN }
 
   private final DocumentStore documents = new DocumentStore();
+  private final ArrayDeque<JsonObject> pending = new ArrayDeque<>();
   private boolean exitRequested;
+  private boolean diagnosticRelatedInformation;
   private Phase phase = Phase.INITIAL;
   private SourceText.Encoding encoding = SourceText.Encoding.UTF16;
 
@@ -59,6 +62,9 @@ final class Server {
           JsonObject response = dispatch(message);
           if (response != null) {
             transport.write(JsonRpc.serialize(response));
+          }
+          while (!pending.isEmpty()) {
+            transport.write(JsonRpc.serialize(pending.removeFirst()));
           }
           if (exitRequested) {
             return phase == Phase.SHUTDOWN ? 0 : 1;
@@ -128,7 +134,8 @@ final class Server {
     }
     var source = document.source();
     if (method.equals("textDocument/semanticTokens/full")) {
-      return result(id, object("data", EditorFeatures.semanticTokens(source, encoding)));
+      var symbols = SymbolIndex.build(documents, uri, source);
+      return result(id, object("data", EditorFeatures.semanticTokens(source, symbols, encoding)));
     }
     if (method.equals("textDocument/formatting")) {
       var options = field(params, "options");
@@ -155,17 +162,19 @@ final class Server {
     }
     if (method.equals("textDocument/completion")) {
       var items = new JsonArray();
-      for (var item : EditorFeatures.complete(source, offset, source.lineStart(line))) {
+      var symbols = SymbolIndex.build(documents, uri, source);
+      for (var item : EditorFeatures.complete(source, symbols, offset, source.lineStart(line))) {
         items.add(object("label", item.label(), "kind", item.kind()));
       }
       return result(id, items);
     }
     if (method.equals("textDocument/hover")) {
-      var help = EditorFeatures.hover(source, offset);
+      var symbols = SymbolIndex.build(documents, uri, source);
+      var help = EditorFeatures.hover(source, symbols, offset);
       return result(id, help == null ? JsonNull.INSTANCE : object(
           "contents", object("kind", "plaintext", "value", help.text()), "range", range(source, help.range())));
     }
-    var target = EditorFeatures.importTarget(source, uri, offset);
+    var target = EditorFeatures.importTarget(source, documents, uri, offset);
     var start = position(new SourceText.Position(0, 0));
     return result(id, target == null ? JsonNull.INSTANCE :
         object("uri", target, "range", object("start", start, "end", start)));
@@ -205,6 +214,10 @@ final class Server {
       }
       encoding = chooseEncoding(offered.getAsJsonArray());
     }
+    var diagnosticCapabilities = field(field(capabilities, "textDocument"), "publishDiagnostics");
+    var related = field(diagnosticCapabilities, "relatedInformation");
+    diagnosticRelatedInformation = related != null && related.isJsonPrimitive()
+        && related.getAsJsonPrimitive().isBoolean() && related.getAsBoolean();
     phase = Phase.AWAITING_INITIALIZED;
     return result(id, object(
         "capabilities", object("positionEncoding", encoding.name,
@@ -247,9 +260,11 @@ final class Server {
       return null;
     }
     if ("textDocument/didClose".equals(method)) {
-      return documents.close(uri)
-          ? notification("textDocument/publishDiagnostics", object("uri", uri, "diagnostics", new JsonArray()))
-          : null;
+      if (!documents.close(uri)) {
+        return null;
+      }
+      affectedDiagnostics(uri);
+      return notification("textDocument/publishDiagnostics", object("uri", uri, "diagnostics", new JsonArray()));
     }
 
     Integer version = integer(field(item, "version"));
@@ -268,7 +283,11 @@ final class Server {
       }
       default -> null;
     };
-    return document == null ? null : diagnostics(uri, document);
+    if (document == null) {
+      return null;
+    }
+    affectedDiagnostics(uri);
+    return diagnostics(document, SymbolIndex.build(documents, uri, document.source()));
   }
 
   // Полные замены применяются по порядку, поэтому снимок содержит текст последней замены
@@ -286,22 +305,58 @@ final class Server {
     return text;
   }
 
-  private JsonObject diagnostics(String uri, DocumentStore.Document document) {
+  // Буфер библиотеки может изменить диагностику другого открытого файла до сохранения
+  private void affectedDiagnostics(String changedUri) {
+    for (var document : documents.openDocuments()) {
+      if (!document.uri().equals(changedUri)) {
+        var index = SymbolIndex.build(documents, document.uri(), document.source());
+        if (index.dependsOn(changedUri)) {
+          pending.add(diagnostics(document, index));
+        }
+      }
+    }
+  }
+
+  private JsonObject diagnostics(DocumentStore.Document document, SymbolIndex symbols) {
     var source = document.source();
     var entries = new JsonArray();
     // Последовательный цикл анализирует и публикует одну версию до чтения следующего сообщения
     for (var diagnostic : source.analyze().diagnostics()) {
-      SourceRange range = diagnostic.range();
-      if (range == null) {
-        range = new SourceRange(0, source.byteLength());
+      var location = diagnostic.range() == null ? null : range(source, diagnostic.range());
+      if (location == null) {
+        location = range(source, new SourceRange(0, 0));
       }
-      var location = range(source, range);
+      var item = object("range", location, "severity", 1, "source", "FluoraCore",
+          "code", diagnostic.code(), "message", diagnostic.message());
+      if (diagnostic.relatedRange() != null) {
+        addRelated(item, new SymbolIndex.Related(document.uri(), source, diagnostic.relatedRange(),
+            "Связанный токен"));
+      }
+      entries.add(item);
+    }
+    for (var problem : symbols.problems()) {
+      var location = range(source, problem.range());
       if (location != null) {
-        entries.add(object("range", location, "severity", 1, "source", "FluoraCore", "code", diagnostic.code(),
-            "message", diagnostic.message()));
+        var item = object("range", location, "severity", 1, "source", "Fluora LSP",
+            "code", problem.code(), "message", problem.message());
+        addRelated(item, problem.related());
+        entries.add(item);
       }
     }
     return notification("textDocument/publishDiagnostics",
-        object("uri", uri, "version", document.version(), "diagnostics", entries));
+        object("uri", document.uri(), "version", document.version(), "diagnostics", entries));
+  }
+
+  private void addRelated(JsonObject diagnostic, SymbolIndex.Related related) {
+    if (!diagnosticRelatedInformation || related == null) {
+      return;
+    }
+    var location = range(related.source(), related.range());
+    if (location == null) {
+      return;
+    }
+    var entries = new JsonArray();
+    entries.add(object("location", object("uri", related.uri(), "range", location), "message", related.message()));
+    diagnostic.add("relatedInformation", entries);
   }
 }

@@ -2,7 +2,7 @@
   "name": "fluora-lsp",
   "displayName": "Fluora LSP",
   "description": "Language client for the Fluora language server.",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "publisher": "krastti",
   "engines": {
     "vscode": "^1.100.0"
@@ -24,18 +24,7 @@
         "aliases": ["Fluora"],
         "extensions": [".flu"]
       }
-    ],
-    "configuration": {
-      "title": "Fluora LSP",
-      "properties": {
-        "fluora.serverPath": {
-          "type": "string",
-          "default": "",
-          "scope": "machine",
-          "description": "Path to the installed Fluora LSP launcher. Leave empty to resolve the launcher from PATH."
-        }
-      }
-    }
+    ]
   },
   "dependencies": {
     "vscode-languageclient": "9.0.1"

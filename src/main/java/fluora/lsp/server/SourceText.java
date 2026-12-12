@@ -4,6 +4,7 @@ import fluora.lsp.AnalysisResult;
 import fluora.lsp.NativeAnalyzer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 final class SourceText {
@@ -23,8 +24,15 @@ final class SourceText {
   private final byte[] utf8;
   private final List<Line> lines = new ArrayList<>();
   private final AnalysisResult analysis;
+  private final boolean library;
+  private AnalysisResult libraryAnalysis;
 
   SourceText(String text) {
+    this(text, false);
+  }
+
+  SourceText(String text, boolean library) {
+    this.library = library;
     utf8 = text.getBytes(StandardCharsets.UTF_8);
     int start = 0;
     for (int i = 0; i < utf8.length; ++i) {
@@ -37,11 +45,25 @@ final class SourceText {
       }
     }
     lines.add(new Line(start, utf8.length));
-    analysis = NativeAnalyzer.analyze(utf8, false);
+    analysis = NativeAnalyzer.analyze(utf8, library);
   }
 
   AnalysisResult analyze() {
     return analysis;
+  }
+
+  AnalysisResult analyzeLibrary() {
+    if (library) {
+      return analysis;
+    }
+    if (libraryAnalysis == null) {
+      libraryAnalysis = NativeAnalyzer.analyze(utf8, true);
+    }
+    return libraryAnalysis;
+  }
+
+  List<String> completionContext(int offset) {
+    return Arrays.asList(NativeAnalyzer.completionContext(utf8, offset));
   }
 
   String slice(int start, int end) {

@@ -7,6 +7,8 @@ public final class NativeAnalyzerTest {
   public static void main(String[] args) {
     parsesBothModesAndCopiesImports();
     returnsLexerAndParserDiagnostics();
+    recoversIndependentStatementsAndRanges();
+    probesGrammarAtTheCursor();
     validatesWholeIdentifiers();
     verifiesFormatting();
     rejectsNullInput();
@@ -51,10 +53,52 @@ public final class NativeAnalyzerTest {
     check(result.status() == ParseStatus.FAILED && result.diagnostics().size() == 1,
         "Invalid text must return a failed snapshot and one diagnostic");
     var diagnostic = result.diagnostics().get(0);
-    check(diagnostic.stage() == stage && diagnostic.range() == null
+    check(diagnostic.stage() == stage && diagnostic.range() != null
             && diagnostic.message().chars().anyMatch(c -> c >= 'А' && c <= 'я'),
-        "Diagnostics must preserve the stage and UTF-8 text without inventing a range");
+        "Diagnostics must preserve the stage and UTF-8 text and have a local range");
     check(result.imports().isEmpty(), "Failed parses must not publish imports");
+  }
+
+  private static void recoversIndependentStatementsAndRanges() {
+    var text = "print 1 +\r\nfunction foo(x) -> x end\r\nprint \"я😀\" +\r\n";
+    var result = NativeAnalyzer.analyze(utf8(text), false);
+    check(result.status() == ParseStatus.PARTIAL && result.diagnostics().size() == 2,
+        "An invalid line must not suppress a second error or a correct declaration");
+    check(result.validRegions().size() == 1, "Only the correct declaration can be indexed");
+    int firstPlus = text.indexOf('+');
+    int secondPlus = utf8(text.substring(0, text.lastIndexOf('+'))).length;
+    check(result.diagnostics().get(0).range().equals(new SourceRange(firstPlus, firstPlus + 1)),
+        "First operator range is local");
+    check(result.diagnostics().get(1).range().equals(new SourceRange(secondPlus, secondPlus + 1)),
+        "UTF-8 operator offset counts Cyrillic and emoji bytes");
+    var inside = NativeAnalyzer.analyze(utf8("function f(x) ->\n"
+        + "  print 1 +\n  print 2 +\n  return x\nend\n"), false);
+    check(inside.status() == ParseStatus.PARTIAL && inside.diagnostics().size() == 2
+        && inside.validRegions().size() == 2, "Two independent bad lines can share one validated block");
+    var paren = NativeAnalyzer.analyze(utf8("print (1 + 2"), false).diagnostics().get(0);
+    check(paren.range().equals(new SourceRange(12, 12))
+        && paren.relatedRange().equals(new SourceRange(6, 7)), "Missing closing parenthesis");
+    var lexer = NativeAnalyzer.analyze(utf8("print \"я😀\nfunction foo(x) -> x end"), false);
+    check(lexer.status() == ParseStatus.PARTIAL && lexer.validRegions().size() == 1,
+        "A lexer failure must allow following statements to be recovered");
+  }
+
+  private static void probesGrammarAtTheCursor() {
+    check(options("print 1 + ", "").equals(List.of("$value")), "An operator expects a value");
+    check(options("print foo(1, ", ")").equals(List.of("$value")), "Arguments expect values");
+    check(options("print val.", "").equals(List.of("$member")), "Member candidates are external to grammar");
+    check(!options("", "").contains("break") && !options("", "").contains("otherwise"),
+        "Loop control and otherwise require the current block");
+    check(options("repeat while 1\n", "").contains("break"), "Loop control is accepted inside a loop");
+    check(options("when 1\n", "").contains("otherwise"), "Otherwise is accepted inside when");
+    check(!options("when 1\notherwise\n", "").contains("otherwise"),
+        "Otherwise is not accepted twice at the same nesting level");
+    check(options("print 1 +\nprint ", "").equals(List.of("$value")),
+        "A previous broken instruction does not hide current expression completions");
+  }
+
+  private static List<String> options(String prefix, String following) {
+    return List.of(NativeAnalyzer.completionContext(utf8(prefix + following), utf8(prefix).length));
   }
 
   private static void validatesWholeIdentifiers() {

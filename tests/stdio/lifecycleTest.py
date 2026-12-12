@@ -98,10 +98,12 @@ class Client:
         assert self.process.wait(timeout=3) == 0
 
 
-def initialize(client, encoding=None):
+def initialize(client, encoding=None, *, related=False):
     capabilities = {}
     if encoding:
         capabilities = {"general": {"positionEncodings": [encoding, "utf-16"]}}
+    if related:
+        capabilities["textDocument"] = {"publishDiagnostics": {"relatedInformation": True}}
     request = message(
         "initialize", identifier="инициализация",
         params={"processId": None, "capabilities": capabilities},
@@ -148,10 +150,9 @@ def assert_parser_error(diagnostics, line, character):
     error = diagnostics[0]
     assert (error["code"], error["source"], error["severity"]) == ("parser", "FluoraCore", 1), error
     assert error["message"], error
-    assert error["range"] == {
-        "start": {"line": 0, "character": 0},
-        "end": {"line": line, "character": character},
-    }, error
+    assert error["range"]["end"] == {"line": line, "character": character}, error
+    start = error["range"]["start"]
+    assert start["line"] == line and start["character"] in {max(0, character - 1), character}, error
 
 
 def lifecycle(client, directory):
@@ -187,12 +188,14 @@ def lifecycle(client, directory):
         "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}},
         "text": "print 123",
     })
-    fixed = change_document(uri, 4, {"text": "print result +"}, {"text": "print result + 1"})
+    fixed = change_document(uri, 4, {"text": "print result +"},
+                            {"text": "remember result = 1\r\nprint result + 1"})
     client.send(stale + incremental + fixed)
     assert client.expect_diagnostics(uri, 4) == []
 
     client.send(change_document(uri, 5, {"text": "print result +"}))
-    assert_parser_error(client.expect_diagnostics(uri, 5), 0, 14)
+    errors = client.expect_diagnostics(uri, 5)
+    assert_parser_error(errors, 0, 14)
     close = message("textDocument/didClose", params={"textDocument": {"uri": uri}})
     client.send(close + change_document(uri, 6, {"text": "print 1"}) + open_document(uri, 1, "я😀"))
     assert client.expect_diagnostics(uri) == []
@@ -302,10 +305,126 @@ def editor_features(client, directory, encoding):
     assert client.request("formatting", options) == []
 
     client.send(change_document(uri, 3, {"text": "fu"}))
-    assert_parser_error(client.expect_diagnostics(uri, 3), 0, 2)
+    diagnostic = client.expect_diagnostics(uri, 3)
+    assert len(diagnostic) == 1 and diagnostic[0]["code"] == "parser", diagnostic
     assert client.request("completion", position(0, 2)) == [{"label": "function", "kind": 14}]
     assert client.request("formatting", options) == []
     assert client.request("semanticTokens/full", doc) == {"data": []}
+    client.shutdown()
+
+
+def context_and_semantics(client, directory, encoding):
+    initialize(client, encoding, related=True)
+    file = directory / "main.flu"
+    file.write_text("print 0")
+    uri = file.as_uri()
+    doc = {"textDocument": {"uri": uri}}
+    version = 0
+
+    def snapshot(text):
+        nonlocal version
+        version += 1
+        payload = open_document(uri, version, text) if version == 1 else change_document(uri, version, {"text": text})
+        client.send(payload)
+        return client.expect_diagnostics(uri, version)
+
+    def complete(line, col):
+        result = client.request("completion", {**doc, "position": {"line": line, "character": col}})
+        return [item["label"] for item in result]
+
+    def range_at(line, start, end):
+        return {"start": {"line": line, "character": start}, "end": {"line": line, "character": end}}
+
+    errors = snapshot("print 1 +")
+    assert_parser_error(errors, 0, 9)
+    assert not ({"break", "continue", "otherwise", "end", "using"} & set(complete(0, 9)))
+    snapshot("print 1 + wh")
+    assert complete(0, 12) == []
+    errors = snapshot("print (1 + 2")
+    assert_parser_error(errors, 0, 12)
+    assert errors[0]["relatedInformation"][0]["location"] == {"uri": uri, "range": range_at(0, 6, 7)}, errors
+
+    assert snapshot("print 1 + 2") == []
+    assert client.request("semanticTokens/full", doc)["data"]
+    assert "break" not in complete(0, 0)
+    snapshot("repeat while 1 < 2\n  \nend")
+    assert "break" in complete(1, 2) and "continue" in complete(1, 2)
+    snapshot("when 1 < 2\n  \nend")
+    assert "otherwise" in complete(1, 2)
+    snapshot("when 1 < 2\notherwise\n  \nend")
+    assert "otherwise" not in complete(2, 2)
+
+    for partial in ("", "fi", ""):
+        snapshot("function first(x) -> x end\nprint " + partial)
+        assert complete(1, 6 + len(partial)).count("first") == 1
+    snapshot("print fi")
+    assert "first" not in complete(0, 8)
+    error_text = "print 1 +\r\nprint 2 +"
+    errors = snapshot(error_text)
+    assert len(errors) == 2, errors
+    for line, error in enumerate(errors):
+        assert_parser_error([error], line, 9)
+    errors = snapshot("print 1 + 2\r\nprint 2 +")
+    assert_parser_error(errors, 1, 9)
+    assert snapshot("print 1 + 2\r\nprint 2 + 3") == []
+    snapshot("print 1 +\nfunction foo(x) -> x end\nprint fo")
+    assert complete(2, 8).count("foo") == 1
+
+    assert snapshot("remember outer = 1\nfunction f(x) -> x + outer end\n"
+                    "function g(y) -> y end\nprint outer") == []
+    assert "x" in complete(1, 17) and "y" not in complete(1, 17)
+    assert "y" in complete(2, 17) and "x" not in complete(2, 17)
+    assert "x" not in complete(3, 6)
+    assert snapshot("remember x = 1\nfunction f(x) -> x end\nfunction g(x) -> x end\nprint x") == []
+    assert snapshot("remember x = 1\nfunction f() ->\n global x\n remember x = x + 1\n return x\nend\nprint f()") == []
+    assert snapshot("function f() ->\n remember local = 1\n return local\nend\nprint f()") == []
+    snapshot("function f() ->\n remember local = 1\n print 1 +\n return local\nend\nprint lo")
+    assert "local" not in complete(5, 8)
+    errors = snapshot("function f(x) -> x end\nprint x")
+    assert len(errors) == 1 and errors[0]["code"] == "unknown-name", errors
+    assert errors[0]["range"] == range_at(1, 6, 7), errors
+    errors = snapshot('print "я😀" + unknownName')
+    col = {"utf-8": 17, "utf-16": 14, "utf-32": 13}[encoding]
+    assert len(errors) == 1 and errors[0]["range"] == range_at(0, col, col + 11), errors
+    assert snapshot('using "not-found.flu"\nprint unknownName') == []
+    snapshot("print x.unknown")
+    assert complete(0, 15) == []
+    snapshot('print "foo" // comment')
+    assert complete(0, 20) == []
+
+    for arguments in ("", "1", "1, 2"):
+        errors = snapshot("function square(x) -> x * x end\nprint square(" + arguments + ")")
+        if arguments == "1":
+            assert errors == [], errors
+        else:
+            assert len(errors) == 1 and errors[0]["code"] == "wrong-argument-count", errors
+            assert errors[0]["range"] == range_at(1, 6, 12), errors
+            assert errors[0]["relatedInformation"][0]["location"] == {
+                "uri": uri, "range": range_at(0, 9, 15),
+            }, errors
+    errors = snapshot("const value = 1\nconst value = 2")
+    assert len(errors) == 1 and errors[0]["code"] == "duplicate-declaration", errors
+    assert file.read_text() == "print 0"
+
+    library = directory / "math lib.flu"
+    library.write_text("function square(x) -> x * x end")
+    library_uri = library.as_uri()
+    assert snapshot('using "math lib.flu"\nprint square(1)') == []
+    client.send(open_document(library_uri, 1, "function square(x, y) -> x * y end"))
+    assert client.expect_diagnostics(library_uri, 1) == []
+    errors = client.expect_diagnostics(uri, version)
+    assert len(errors) == 1 and errors[0]["code"] == "wrong-argument-count", errors
+    assert errors[0]["relatedInformation"][0]["location"]["uri"] == library_uri, errors
+    client.send(change_document(library_uri, 2, {"text": "function square(x) -> x end"}))
+    assert client.expect_diagnostics(library_uri, 2) == []
+    assert client.expect_diagnostics(uri, version) == []
+    client.send(change_document(library_uri, 3, {"text": "function square(x, y) -> x * y end"}))
+    assert client.expect_diagnostics(library_uri, 3) == []
+    assert [e["code"] for e in client.expect_diagnostics(uri, version)] == ["wrong-argument-count"]
+    client.send(message("textDocument/didClose", params={"textDocument": {"uri": library_uri}}))
+    assert client.expect_diagnostics(library_uri) == []
+    assert client.expect_diagnostics(uri, version) == []
+    assert library.read_text() == "function square(x) -> x * x end"
     client.shutdown()
 
 
@@ -357,6 +476,7 @@ if __name__ == "__main__":
     run(command, utf32_and_invalid_frames)
     for encoding in ("utf-8", "utf-16", "utf-32"):
         run(command, lambda client, directory: editor_features(client, directory, encoding))
+        run(command, lambda client, directory: context_and_semantics(client, directory, encoding))
     run(command, invalid_header, framing_error=True)
     run(command, truncated_body, framing_error=True)
     run(command, exit_without_shutdown)

@@ -1,18 +1,13 @@
 package fluora.lsp.server;
 
+import fluora.lsp.Declaration.Kind;
 import fluora.lsp.ImportDirective;
-import fluora.lsp.ParseStatus;
 import fluora.lsp.SourceRange;
-import fluora.lsp.Token;
-import java.io.IOException;
-import java.net.URI;
-import java.nio.file.FileSystemNotFoundException;
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 final class EditorFeatures {
@@ -44,22 +39,18 @@ final class EditorFeatures {
 
   private EditorFeatures() {}
 
-  static List<Suggestion> complete(SourceText source, int offset, int lineStart) {
-    var analysis = source.analyze();
-    if (analysis.tokens().isEmpty()) {
-      return List.of();
-    }
-    String prefix = "";
+  static List<Suggestion> complete(SourceText source, SymbolIndex symbols, int offset, int lineStart) {
+    int prefixStart = offset;
     int gapStart = lineStart;
     String previousKind = "";
-    for (var token : analysis.tokens()) {
+    for (var token : source.analyze().tokens()) {
       var range = token.range();
       if (range.startByte() > offset) {
         break;
       }
       if ((token.kind().equals("Identifier") || KEYWORDS.containsKey(token.kind()))
-          && offset <= range.endByte()) {
-        prefix = source.slice(range.startByte(), offset);
+          && offset <= range.endByte() && range.startByte() >= lineStart) {
+        prefixStart = range.startByte();
         break;
       }
       if (token.kind().equals("String") && contains(range, offset)) {
@@ -71,31 +62,38 @@ final class EditorFeatures {
         previousKind = token.kind();
       }
     }
-    if (previousKind.equals("Dot") || source.slice(gapStart, offset).contains("//")) {
+    var gap = source.slice(gapStart, offset);
+    if (previousKind.equals("Dot") || gap.contains("//") || gap.contains("\"")) {
       return List.of();
     }
-    var items = new ArrayList<Suggestion>();
-    String matched = prefix;
-    KEYWORDS.keySet().stream().map(kind -> kind.toLowerCase(Locale.ROOT)).sorted()
-        .filter(label -> label.startsWith(matched)).forEach(label -> items.add(new Suggestion(label, 14)));
-    if (analysis.status() == ParseStatus.COMPLETE) {
-      var tokens = analysis.tokens();
-      var labels = new HashSet<String>();
-      for (int i = 1; i < tokens.size(); ++i) {
-        int kind = declarationKind(tokens.get(i - 1), tokens.get(i));
-        if (kind >= 0) {
-          var range = tokens.get(i).range();
-          String label = source.slice(range.startByte(), range.endByte());
-          if (label.startsWith(prefix) && labels.add(label)) {
-            items.add(new Suggestion(label, kind == 3 ? 3 : 22));
-          }
+    var prefix = source.slice(prefixStart, offset);
+    var context = source.completionContext(prefixStart);
+    var candidates = new LinkedHashMap<String, Suggestion>();
+    for (String permitted : context) {
+      if (permitted.equals("$statement-call") && "writeText".startsWith(prefix)) {
+        candidates.putIfAbsent("writeText", new Suggestion("writeText", 3));
+      } else if (!permitted.startsWith("$") && permitted.startsWith(prefix)) {
+        candidates.putIfAbsent(permitted, new Suggestion(permitted, permitted.equals("writeText") ? 3 : 14));
+      }
+    }
+    if (context.contains("$value")) {
+      for (var symbol : symbols.visibleAt(prefixStart)) {
+        if (symbol.name().startsWith(prefix)) {
+          int kind = switch (symbol.kind()) {
+            case FUNCTION -> 3;
+            case STRUCT -> 22;
+            case CONSTANT -> 21;
+            case FIELD -> 5;
+            default -> 6;
+          };
+          candidates.putIfAbsent(symbol.name(), new Suggestion(symbol.name(), kind));
         }
       }
     }
-    return items;
+    return candidates.values().stream().sorted(Comparator.comparing(Suggestion::label)).toList();
   }
 
-  static Help hover(SourceText source, int offset) {
+  static Help hover(SourceText source, SymbolIndex symbols, int offset) {
     var analysis = source.analyze();
     var tokens = analysis.tokens();
     for (int i = 0; i < tokens.size(); ++i) {
@@ -108,18 +106,13 @@ final class EditorFeatures {
       if (description != null) {
         return new Help(source.slice(range.startByte(), range.endByte()) + "\n\n" + description, range);
       }
-      if (analysis.status() == ParseStatus.COMPLETE && i > 0) {
-        int kind = declarationKind(tokens.get(i - 1), token);
-        if (kind == 3) {
-          int end = i + 1;
-          while (!tokens.get(end).kind().equals("RightParen")) {
-            ++end;
-          }
-          return new Help(source.slice(tokens.get(i - 1).range().startByte(),
-              tokens.get(end).range().endByte()), range);
+      var declaration = symbols.declarationAt(range);
+      if (declaration != null) {
+        if (declaration.kind() == Kind.FUNCTION && declaration.signature() != null) {
+          return new Help(declaration.signature(), range);
         }
-        if (kind == 4) {
-          return new Help("Структура " + source.slice(range.startByte(), range.endByte()), range);
+        if (declaration.kind() == Kind.STRUCT) {
+          return new Help("Структура " + declaration.name(), range);
         }
       }
       return null;
@@ -127,28 +120,24 @@ final class EditorFeatures {
     return null;
   }
 
-  // Диапазон пути приходит из снимка успешного разбора. Нативные импорты не открываем
-  static String importTarget(SourceText source, String uri, int offset) {
+  // Только исходные импорты; путь из открытого буфера имеет приоритет над диском
+  static String importTarget(SourceText source, DocumentStore documents, String uri, int offset) {
+    var document = SymbolIndex.canonicalPath(uri);
     for (var directive : source.analyze().imports()) {
       var range = directive.literalRange();
       if (directive.kind() != ImportDirective.Kind.USING || range == null || !contains(range, offset)) {
         continue;
       }
-      try {
-        var document = Path.of(URI.create(uri));
-        if (Files.exists(document)) {
-          document = document.toRealPath();
-        }
-        var target = document.resolveSibling(directive.path()).toRealPath();
-        return Files.isRegularFile(target) ? target.toUri().toASCIIString() : null;
-      } catch (IllegalArgumentException | IOException | FileSystemNotFoundException invalid) {
-        return null;
+      var target = SymbolIndex.resolveImport(document, directive.path());
+      if (target != null) {
+        var open = documents.getFile(target);
+        return open != null ? open.uri() : Files.isRegularFile(target) ? target.toUri().toASCIIString() : null;
       }
     }
     return null;
   }
 
-  static List<Integer> semanticTokens(SourceText source, SourceText.Encoding encoding) {
+  static List<Integer> semanticTokens(SourceText source, SymbolIndex symbols, SourceText.Encoding encoding) {
     var result = new ArrayList<Integer>();
     var analysis = source.analyze();
     var tokens = analysis.tokens();
@@ -156,12 +145,16 @@ final class EditorFeatures {
     int previousOffset = 0;
     for (int i = 0; i < tokens.size(); ++i) {
       var token = tokens.get(i);
+      var declaration = symbols.declarationAt(token.range());
       int type = switch (token.kind()) {
         case "String" -> 1;
         case "Number" -> 2;
         default -> KEYWORDS.containsKey(token.kind()) ? 0
-            : i > 0 && analysis.status() == ParseStatus.COMPLETE
-                ? declarationKind(tokens.get(i - 1), token) : -1;
+            : declaration == null ? -1 : switch (declaration.kind()) {
+              case FUNCTION -> 3;
+              case STRUCT -> 4;
+              default -> -1;
+            };
       };
       if (type < 0) {
         continue;
@@ -178,18 +171,6 @@ final class EditorFeatures {
       previousOffset = token.range().startByte();
     }
     return result;
-  }
-
-  // В успешно разобранном файле function и struct могут предшествовать имени только в объявлении
-  private static int declarationKind(Token previous, Token name) {
-    if (!name.kind().equals("Identifier")) {
-      return -1;
-    }
-    return switch (previous.kind()) {
-      case "Function" -> 3;
-      case "Struct" -> 4;
-      default -> -1;
-    };
   }
 
   private static boolean contains(SourceRange range, int offset) {
