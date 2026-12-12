@@ -1,15 +1,33 @@
 package fluora.lsp.server;
 
-import java.util.HashMap;
+import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 final class DocumentStore {
-  record Document(int version, SourceText source) {}
+  record Document(String uri, int version, SourceText source) {}
 
-  private final Map<String, Document> documents = new HashMap<>();
+  private final Map<String, Document> documents = new LinkedHashMap<>();
 
   Document get(String uri) {
     return documents.get(uri);
+  }
+
+  Iterable<Document> openDocuments() {
+    return documents.values();
+  }
+
+  Document getFile(Path path) {
+    var exact = documents.get(path.toUri().toASCIIString());
+    if (exact != null) {
+      return exact;
+    }
+    for (var document : documents.values()) {
+      if (path.equals(SymbolIndex.canonicalPath(document.uri()))) {
+        return document;
+      }
+    }
+    return null;
   }
 
   Document open(String uri, int version, String text) {
@@ -32,7 +50,7 @@ final class DocumentStore {
   }
 
   private Document replace(String uri, int version, String text) {
-    var document = new Document(version, new SourceText(text));
+    var document = new Document(uri, version, new SourceText(text));
     documents.put(uri, document);
     return document;
   }

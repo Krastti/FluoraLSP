@@ -4,12 +4,14 @@
 #include "fluora/parser/parser.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <limits>
 #include <new>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -229,6 +231,148 @@ jobject analyze(JNIEnv* env, jclass analyzerClass, const std::string& source, Pa
   }
 }
 
+struct CompletionProbe {
+  std::string_view candidate;
+  std::string_view insert;
+};
+
+// Пробы не принимаются без строгого разбора тем же ядром, что используется CLI
+constexpr std::array completionProbes = {
+    CompletionProbe{"remember", "remember fluoraProbe = 0"},
+    CompletionProbe{"const", "const fluoraProbe = 0"},
+    CompletionProbe{"global", "global fluoraProbe"},
+    CompletionProbe{"print", "print 0"},
+    CompletionProbe{"when", "when 1\nend"},
+    CompletionProbe{"otherwise", "otherwise\n"},
+    CompletionProbe{"repeat", "repeat while 1\nend"},
+    CompletionProbe{"while", "while 1\nend"},
+    CompletionProbe{"end", "end\n"},
+    CompletionProbe{"for", "for fluoraProbe in range(1)\nend"},
+    CompletionProbe{"in", "in range(1)\nend"},
+    CompletionProbe{"range", "range(1)\nend"},
+    CompletionProbe{"function", "function fluoraProbe() -> 0 end"},
+    CompletionProbe{"return", "return 0"},
+    CompletionProbe{"using", "using \"fluoraProbe.flu\""},
+    CompletionProbe{"native", "native \"fluoraProbe.so\""},
+    CompletionProbe{"break", "break"},
+    CompletionProbe{"continue", "continue"},
+    CompletionProbe{"struct", "struct FluoraProbe\nend"},
+    CompletionProbe{"$statement-call", "writeText(\"fluoraProbe\", \"value\")"},
+    CompletionProbe{"$value", "fluoraProbe + 0"},
+};
+
+struct ProbeTail {
+  std::string delimiters;
+  std::size_t blocks = 0;
+  bool member = false;
+};
+
+ProbeTail probeTail(std::string_view input) {
+  ProbeTail result;
+  const auto tokens = Lexer::tokenize(std::string(input));
+  bool lineStart = true;
+  for (const auto& token : tokens) {
+    switch (token.type) {
+      case TokenType::Function:
+      case TokenType::Struct:
+      case TokenType::When:
+      case TokenType::Repeat:
+      case TokenType::For:
+        if (lineStart && result.delimiters.empty()) ++result.blocks;
+        break;
+      case TokenType::End:
+        if (result.delimiters.empty() && result.blocks != 0) --result.blocks;
+        break;
+      case TokenType::LeftParen: result.delimiters.push_back(')'); break;
+      case TokenType::LeftBracket: result.delimiters.push_back(']'); break;
+      case TokenType::LeftBrace: result.delimiters.push_back('}'); break;
+      case TokenType::RightParen:
+      case TokenType::RightBracket:
+      case TokenType::RightBrace:
+        if (!result.delimiters.empty() && result.delimiters.back() == token.lexeme.front()) {
+          result.delimiters.pop_back();
+        }
+        break;
+      case TokenType::EndOfFile: continue;
+      default: break;
+    }
+    lineStart = token.type == TokenType::Newline;
+    result.member = token.type == TokenType::Dot;
+  }
+  std::reverse(result.delimiters.begin(), result.delimiters.end());
+  return result;
+}
+
+bool acceptsProbe(std::string_view prefix, const CompletionProbe& option, const ProbeTail& tail) {
+  if (tail.blocks > 32 || tail.delimiters.size() > 32) return false;
+  std::string trial(prefix);
+  // Префикс частичного идентификатора удалён вызывающим. Пробел не сливает токены
+  trial += ' ';
+  trial += option.insert;
+  trial += tail.delimiters;
+  auto closes = tail.blocks;
+  if (option.candidate == "end" || option.candidate == "while" ||
+      option.candidate == "in" || option.candidate == "range") {
+    if (closes != 0) --closes;
+  }
+  const auto accepts = [](const std::string& value) {
+    try {
+      Parser::parseFile(Lexer::tokenize(value));
+      return true;
+    } catch (const std::invalid_argument&) {
+      return false;
+    }
+  };
+  if (closes != 0 && option.candidate == "$value") {
+    auto inlineFunction = trial + " end";
+    for (std::size_t i = 1; i < closes; ++i) inlineFunction += "\nend";
+    if (accepts(inlineFunction)) return true;
+  }
+  for (std::size_t i = 0; i < closes; ++i) trial += "\nend";
+  return accepts(trial);
+}
+
+std::vector<std::string_view> completionCandidates(std::string_view prefix) {
+  std::vector<std::string_view> candidates;
+  // Не перемалываем многостраничный буфер отдельно на каждую подсказку
+  if (prefix.size() > 8192) {
+    const auto boundary = prefix.find('\n', prefix.size() - 8192);
+    if (boundary == std::string_view::npos) return {};
+    prefix = prefix.substr(boundary + 1);
+  }
+  try {
+    const auto tail = probeTail(prefix);
+    for (const auto& option : completionProbes) {
+      if ((!tail.member || option.candidate == "$value") && acceptsProbe(prefix, option, tail)) {
+        candidates.push_back(tail.member ? "$member" : option.candidate);
+      }
+    }
+    // writeText допустим синтаксически как вызов, но не имеет значения в контексте выражения
+    if (std::find(candidates.begin(), candidates.end(), "$value") != candidates.end()) {
+      candidates.erase(std::remove(candidates.begin(), candidates.end(), "$statement-call"),
+          candidates.end());
+    }
+  } catch (const std::invalid_argument&) {
+    // Невалидный более ранний текст не определяет контекст позиции
+  }
+  return candidates;
+}
+
+std::vector<std::string_view> complete(std::string_view prefix) {
+  auto candidates = completionCandidates(prefix);
+  if (!candidates.empty()) return candidates;
+  // После независимой ошибки пробуем текущую инструкцию; контекст вложенных
+  // блоков здесь не угадываем, поэтому break и continue не появятся по ошибке
+  const auto lastLine = prefix.rfind('\n');
+  if (lastLine != std::string_view::npos) {
+    auto currentLine = prefix.substr(lastLine + 1);
+    if (currentLine.find_first_not_of(" \t") != std::string_view::npos) {
+      return completionCandidates(currentLine);
+    }
+  }
+  return {};
+}
+
 std::string_view withoutIndent(std::string_view line) {
   line.remove_prefix(std::min(line.find_first_not_of(" \t"), line.size()));
   return line;
@@ -274,12 +418,38 @@ bool preservesStructure(const std::string& original, const std::string& formatte
 
 }
 
-JNIEXPORT jobject JNICALL Java_fluora_lsp_NativeAnalyzer_analyze(
+JNIEXPORT jobject JNICALL Java_fluora_lsp_NativeAnalyzer_analyzeStrict(
     JNIEnv* env, jclass analyzerClass, jbyteArray sourceUtf8, jboolean library) {
   try {
     const auto source = readSource(env, sourceUtf8, "sourceUtf8");
     const auto kind = library ? Parser::SourceKind::Library : Parser::SourceKind::Main;
     return analyze(env, analyzerClass, source, kind);
+  } catch (...) {
+    reportNativeException(env);
+    return nullptr;
+  }
+}
+
+JNIEXPORT jobjectArray JNICALL Java_fluora_lsp_NativeAnalyzer_completionContext(
+    JNIEnv* env, jclass, jbyteArray sourceUtf8, jint offset) {
+  try {
+    const auto src = readSource(env, sourceUtf8, "sourceUtf8");
+    const auto position = static_cast<std::size_t>(offset);
+    const auto candidates = position <= src.size() &&
+        (position == src.size() || (static_cast<unsigned char>(src[position]) & 0xC0) != 0x80)
+        ? complete(std::string_view(src).substr(0, position)) : std::vector<std::string_view>{};
+    const auto stringClass = env->FindClass("java/lang/String");
+    checkJavaException(env);
+    const auto result = env->NewObjectArray(static_cast<jsize>(candidates.size()), stringClass, nullptr);
+    checkJavaException(env);
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+      const auto item = env->NewStringUTF(candidates[i].data());
+      checkJavaException(env);
+      env->SetObjectArrayElement(result, static_cast<jsize>(i), item);
+      checkJavaException(env);
+      env->DeleteLocalRef(item);
+    }
+    return result;
   } catch (...) {
     reportNativeException(env);
     return nullptr;

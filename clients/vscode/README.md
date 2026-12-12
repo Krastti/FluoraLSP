@@ -1,67 +1,21 @@
 # Fluora LSP для VS Code
 
-Расширение регистрирует язык Fluora для файлов `.flu` и запускает установленный `fluora-lsp` по stdio. Сервер публикует синтаксическую диагностику открытых файлов. Для запуска нужны VS Code 1.100+, установленный сервер и Java 17+.
+Установи один VSIX для своей платформы. Внутри уже есть языковой сервер Fluora и его нативная библиотека. Для запуска не нужны Java, отдельная установка сервера, интернет и редактирование настроек.
 
-## Подготовка
+## Установка
 
-Установи сервер в `out/lsp` из корня Fluora-LSP. Если у тебя уже есть `fluora-lsp-0.1.2.vsix`, перейди к инструкции для своей ОС. Для сборки пакета из исходников нужны Node.js и npm. Выполни из корня репозитория.
+Нужен VS Code 1.100+. Скачай файл со [страницы релизов](https://github.com/Krastti/FluoraLSP/releases):
 
-```bash
-cd clients/vscode
-npm ci
-npm run package
-```
+| Платформа | Файл |
+|---|---|
+| Linux x86-64 | `fluora-lsp-linux-x64-0.2.0.vsix` |
+| Windows x86-64 | `fluora-lsp-win32-x64-0.2.0.vsix` |
+| macOS Apple Silicon | `fluora-lsp-darwin-arm64-0.2.0.vsix` |
 
-Установить VSIX на любой из трёх платформ можно через команду **Extensions: Install from VSIX…**. Для установки из терминала используй команду ниже. Пути в примерах замени своими. [Документация VS Code по установке расширений](https://code.visualstudio.com/docs/configure/extensions/extensions)
+В VS Code открой **Extensions: Install from VSIX…**, выбери скачанный файл и открой локальный `.flu` в доверенной рабочей области. Проверь на строке `print 1 +`: в **Проблемах** появится сообщение. Допиши `2`: оно исчезнет без сохранения. Если нет цветов, проверь настройку **Editor: Semantic Highlighting**.
 
-## Windows
+При обновлении с 0.1.x старый `fluora.serverPath` больше не используется, даже если путь сохранился. Расширение не переписывает пользовательские настройки и не запускает ничего из `PATH`.
 
-В PowerShell установи расширение.
+Путь к серверу, версия, платформа и ошибки запуска доступны в **Вид → Вывод → Fluora LSP**. При повреждении установки переустанови VSIX для своей платформы. На Windows может потребоваться [Microsoft Visual C++ Redistributable x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). На Linux нужна совместимая системная glibc и libstdc++.
 
-```powershell
-code --install-extension "C:\Projects\fluora-lsp\clients\vscode\fluora-lsp-0.1.2.vsix"
-```
-
-Выполни **Preferences: Open User Settings (JSON)** и добавь настройку с путём к `.cmd`.
-
-```json
-{
-  "fluora.serverPath": "C:\\Projects\\fluora-lsp\\out\\lsp\\bin\\fluora-lsp.cmd"
-}
-```
-
-## Linux
-
-Установи расширение из терминала.
-
-```bash
-code --install-extension "$HOME/projects/fluora-lsp/clients/vscode/fluora-lsp-0.1.2.vsix"
-```
-
-Выполни **Preferences: Open User Settings (JSON)** и добавь путь к запускателю.
-
-```json
-{
-  "fluora.serverPath": "/home/user/projects/fluora-lsp/out/lsp/bin/fluora-lsp"
-}
-```
-
-## macOS
-
-Для установки из терминала добавь `code` в `PATH` через команду **Shell Command** в палитре VS Code и открой новый терминал. [Настройка VS Code на macOS](https://code.visualstudio.com/docs/setup/mac)
-
-```bash
-code --install-extension "$HOME/projects/fluora-lsp/clients/vscode/fluora-lsp-0.1.2.vsix"
-```
-
-Выполни **Preferences: Open User Settings (JSON)** и добавь путь к запускателю.
-
-```json
-{
-  "fluora.serverPath": "/Users/user/projects/fluora-lsp/out/lsp/bin/fluora-lsp"
-}
-```
-
-## Запуск
-
-Если запускатель доступен через `PATH` процесса VS Code, настройку `fluora.serverPath` можно оставить пустой. После изменения настройки выполни **Developer: Reload Window** и открой файл `.flu` в доверенной рабочей области. Диагностика появится в панели **Problems**, а сообщения сервера доступны в **Output → Fluora LSP**.
+Для Neovim и других клиентов скачай отдельный нативный архив сервера. [Как собрать и проверить выпуск](https://github.com/Krastti/FluoraLSP/blob/main/docs/releasing-vscode.md).

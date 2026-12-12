@@ -1,0 +1,7 @@
+{
+  "name": "fluora-vscode-smoke-tests",
+  "private": true,
+  "dependencies": {
+    "@vscode/test-electron": "2.5.2"
+  }
+}

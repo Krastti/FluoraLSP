@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 from package_release import launcher_command
+from vscode_package import package_vscode
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,6 +45,11 @@ def main():
             "-cp", os.pathsep.join(map(str, jars)), "fluora.lsp.server.Main", "-o", "fluora-lsp"
         ]
         if windows:
+            # GraalVM 25 loads JNI through LoadLibraryA; use a UTF-8 process code page
+            # so that the packaged DLL also loads from non-ASCII installation paths
+            manifest = ROOT / "tools/windows-native.manifest"
+            command[1:1] = ["-H:NativeLinkerOption=/MANIFEST:EMBED",
+                            f"-H:NativeLinkerOption=/MANIFESTINPUT:{manifest}"]
             cmd = Path(os.environ["SystemRoot"]) / "System32/cmd.exe"
             command = [str(cmd), "/d", "/c", "call", *command]
         subprocess.run(command, cwd=bindir, check=True)
@@ -93,6 +99,7 @@ def main():
         for file in (extracted / name).rglob("*"):
             if file.suffix == ".jar" or file.name in {"java", "java.exe", "runtime"}:
                 raise RuntimeError(f"Unexpected Java distribution file: {file}")
+        package_vscode(extracted / name, platform, expected_version, dist, env)
     sha = hashlib.sha256(archive.read_bytes()).hexdigest()
     archive.with_name(archive.name + ".sha256").write_text(f"{sha}  {archive.name}\n", encoding="ascii")
 

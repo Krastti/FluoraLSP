@@ -2,11 +2,16 @@ package fluora.lsp;
 
 import java.util.Objects;
 
-/** Диагностика разбора. range может быть null. */
-public record Diagnostic(String code, Stage stage, String message, SourceRange range) {
+/** Диагностика разбора с необязательным диапазоном связанного токена. */
+public record Diagnostic(String code, Stage stage, String message, SourceRange range,
+    SourceRange relatedRange) {
   public enum Stage {
     LEXER,
     PARSER
+  }
+
+  public Diagnostic(String code, Stage stage, String message, SourceRange range) {
+    this(code, stage, message, range, null);
   }
 
   public Diagnostic {

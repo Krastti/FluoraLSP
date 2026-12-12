@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(FluoraLSP VERSION 0.1.2 LANGUAGES CXX)
+project(FluoraLSP VERSION 0.2.0 LANGUAGES CXX)
 
 include(CTest)
 
@@ -52,6 +52,7 @@ add_jar(FluoraLspServer
       "${serverSources}/Main.java"
       "${serverSources}/Server.java"
       "${serverSources}/SourceText.java"
+      "${serverSources}/SymbolIndex.java"
       "${serverSources}/StdioTransport.java"
       "${CMAKE_CURRENT_BINARY_DIR}/generated/BuildInfo.java"
     INCLUDE_JARS FluoraLspJava "${gsonJar}"
