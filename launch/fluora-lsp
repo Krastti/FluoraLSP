@@ -5,7 +5,9 @@ bin_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 jar_dir="$bin_dir/../share/java"
 
 java_cmd=java
-if [ -n "${JAVA_HOME:-}" ]; then
+if [ -x "$bin_dir/../runtime/bin/java" ]; then
+  java_cmd="$bin_dir/../runtime/bin/java"
+elif [ -n "${JAVA_HOME:-}" ]; then
   java_cmd="$JAVA_HOME/bin/java"
 fi
 
