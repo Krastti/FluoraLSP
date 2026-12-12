@@ -35,8 +35,8 @@ async function run() {
   assert.equal(tokens.data[12], 1);
 
   const addDefinition = new vscode.WorkspaceEdit();
-  addDefinition.insert(uri, new vscode.Position(0, 0), 'function square(x) -> x * x end\n');
-  addDefinition.insert(uri, new vscode.Position(1, 0), 'print 1 + sq\n');
+  addDefinition.replace(uri, new vscode.Range(new vscode.Position(0, 0),
+    document.positionAt(document.getText().length)), 'function square(x) -> x * x end\nprint 1 + sq\n');
   assert.ok(await vscode.workspace.applyEdit(addDefinition));
   await until(async () => {
     const list = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider',
