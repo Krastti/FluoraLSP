@@ -2,6 +2,7 @@ name: Test native Fluora LSP
 on:
   push:
     branches: [packaging/native-preview]
+    tags: ['v*']
 permissions:
   contents: read
 jobs:

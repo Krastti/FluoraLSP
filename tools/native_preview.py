@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 
+from package_release import launcher_command
+
 
 ROOT = Path(__file__).resolve().parents[1]
 windows = sys.platform == "win32"
@@ -18,7 +20,11 @@ def main():
     staging = ROOT / "staging/server"
     dist = ROOT / "native-dist"
     dist.mkdir(exist_ok=True)
-    name = f"fluora-lsp-0.1.0-dev-{platform}-native"
+    expected_version = subprocess.check_output(
+        [*launcher_command(staging), "--version"], text=True
+    )
+    version_number = expected_version.split()[1]
+    name = f"fluora-lsp-{version_number}-{platform}-native"
     jdk = Path(os.environ["JAVA_HOME"])
     jars = sorted((staging / "share/java").glob("*.jar"))
     if len(jars) != 3:
@@ -79,7 +85,7 @@ def main():
         env["PATH"] = str(work / "no-system-tools")
         version = subprocess.check_output([str(binary), "--version"], env=env, text=True)
         print(version, end="")
-        if not version.startswith("fluora-lsp 0.1.0-dev (FluoraCore 0f5744e6aa82)"):
+        if version != expected_version:
             raise RuntimeError(f"Unexpected version: {version}")
         subprocess.run([str(binary), "--check-core"], env=env, check=True)
         subprocess.run([sys.executable, str(ROOT / "tests/stdio/lifecycleTest.py"), str(binary)],

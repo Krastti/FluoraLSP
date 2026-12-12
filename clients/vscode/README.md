@@ -4,7 +4,7 @@
 
 ## Подготовка
 
-Установи сервер в `out/lsp` из корня Fluora-LSP. Если у тебя уже есть `fluora-lsp-0.1.0.vsix`, перейди к инструкции для своей ОС. Для сборки пакета из исходников нужны Node.js и npm. Выполни из корня репозитория.
+Установи сервер в `out/lsp` из корня Fluora-LSP. Если у тебя уже есть `fluora-lsp-0.1.2.vsix`, перейди к инструкции для своей ОС. Для сборки пакета из исходников нужны Node.js и npm. Выполни из корня репозитория.
 
 ```bash
 cd clients/vscode
@@ -19,7 +19,7 @@ npm run package
 В PowerShell установи расширение.
 
 ```powershell
-code --install-extension "C:\Projects\fluora-lsp\clients\vscode\fluora-lsp-0.1.0.vsix"
+code --install-extension "C:\Projects\fluora-lsp\clients\vscode\fluora-lsp-0.1.2.vsix"
 ```
 
 Выполни **Preferences: Open User Settings (JSON)** и добавь настройку с путём к `.cmd`.
@@ -35,7 +35,7 @@ code --install-extension "C:\Projects\fluora-lsp\clients\vscode\fluora-lsp-0.1.0
 Установи расширение из терминала.
 
 ```bash
-code --install-extension "$HOME/projects/fluora-lsp/clients/vscode/fluora-lsp-0.1.0.vsix"
+code --install-extension "$HOME/projects/fluora-lsp/clients/vscode/fluora-lsp-0.1.2.vsix"
 ```
 
 Выполни **Preferences: Open User Settings (JSON)** и добавь путь к запускателю.
@@ -51,7 +51,7 @@ code --install-extension "$HOME/projects/fluora-lsp/clients/vscode/fluora-lsp-0.
 Для установки из терминала добавь `code` в `PATH` через команду **Shell Command** в палитре VS Code и открой новый терминал. [Настройка VS Code на macOS](https://code.visualstudio.com/docs/setup/mac)
 
 ```bash
-code --install-extension "$HOME/projects/fluora-lsp/clients/vscode/fluora-lsp-0.1.0.vsix"
+code --install-extension "$HOME/projects/fluora-lsp/clients/vscode/fluora-lsp-0.1.2.vsix"
 ```
 
 Выполни **Preferences: Open User Settings (JSON)** и добавь путь к запускателю.
