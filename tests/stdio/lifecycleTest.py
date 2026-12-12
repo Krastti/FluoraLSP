@@ -5,6 +5,8 @@ import subprocess
 import sys
 import tempfile
 import threading
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 
 def frame(body):
@@ -252,10 +254,14 @@ def editor_features(client, directory, encoding):
             'print local(1,2)')
     client.send(open_document(uri, 1, text))
     assert client.expect_diagnostics(uri, 1) == []
-    assert client.request("definition", position(0, 9)) == {
-        "uri": library.as_uri(),
-        "range": {bound: {"line": 0, "character": 0} for bound in ("start", "end")},
-    }
+    definition = client.request("definition", position(0, 9))
+    assert definition is not None, definition
+    target = urlparse(definition["uri"])
+    assert target.scheme == "file" and not target.netloc, definition
+    assert Path(url2pathname(target.path)).samefile(library), definition
+    assert definition["range"] == {
+        bound: {"line": 0, "character": 0} for bound in ("start", "end")
+    }, definition
     assert client.request("definition", position(1, 15)) is None
     assert {"label": "local", "kind": 3} in client.request("completion", position(10, 8))
     assert client.request("completion", position(4, 8)) == []

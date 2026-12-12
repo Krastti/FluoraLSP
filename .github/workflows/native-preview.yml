@@ -3,6 +3,7 @@ on:
   push:
     branches: [packaging/native-preview]
     tags: ['v*']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
