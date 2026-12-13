@@ -18,6 +18,7 @@ import fluora.lsp.SourceRange;
 import java.io.IOException;
 import java.nio.charset.CharacterCodingException;
 import java.util.ArrayDeque;
+import java.util.List;
 
 final class Server {
   private static final int PARSE_ERROR = -32700;
@@ -32,6 +33,7 @@ final class Server {
   private final ArrayDeque<JsonObject> pending = new ArrayDeque<>();
   private boolean exitRequested;
   private boolean diagnosticRelatedInformation;
+  private boolean completionSnippets;
   private Phase phase = Phase.INITIAL;
   private SourceText.Encoding encoding = SourceText.Encoding.UTF16;
 
@@ -163,8 +165,17 @@ final class Server {
     if (method.equals("textDocument/completion")) {
       var items = new JsonArray();
       var symbols = SymbolIndex.build(documents, uri, source);
-      for (var item : EditorFeatures.complete(source, symbols, offset, source.lineStart(line))) {
-        items.add(object("label", item.label(), "kind", item.kind()));
+      for (var item : EditorFeatures.complete(source, symbols, offset, source.lineStart(line),
+          source.lineEnd(line), completionSnippets)) {
+        var completion = object("label", item.label(), "kind", item.kind());
+        if (item.edit() != null) {
+          completion.add("textEdit", object("range", range(source, item.edit()), "newText", item.newText()));
+        }
+        if (item.snippet()) {
+          completion.addProperty("filterText", item.filterText());
+          completion.addProperty("insertTextFormat", 2);
+        }
+        items.add(completion);
       }
       return result(id, items);
     }
@@ -218,11 +229,15 @@ final class Server {
     var related = field(diagnosticCapabilities, "relatedInformation");
     diagnosticRelatedInformation = related != null && related.isJsonPrimitive()
         && related.getAsJsonPrimitive().isBoolean() && related.getAsBoolean();
+    var completionItem = field(field(field(capabilities, "textDocument"), "completion"), "completionItem");
+    var snippetSupport = field(completionItem, "snippetSupport");
+    completionSnippets = snippetSupport != null && snippetSupport.isJsonPrimitive()
+        && snippetSupport.getAsJsonPrimitive().isBoolean() && snippetSupport.getAsBoolean();
     phase = Phase.AWAITING_INITIALIZED;
     return result(id, object(
         "capabilities", object("positionEncoding", encoding.name,
             "textDocumentSync", object("openClose", true, "change", 1),
-            "completionProvider", object(), "hoverProvider", true, "definitionProvider", true,
+            "completionProvider", object("triggerCharacters", List.of(".")), "hoverProvider", true, "definitionProvider", true,
             "documentFormattingProvider", true, "semanticTokensProvider",
             object("legend", object("tokenTypes", EditorFeatures.TOKEN_TYPES, "tokenModifiers", new JsonArray()),
                 "full", true)),

@@ -1,7 +1,7 @@
 name: Test native Fluora LSP
 on:
   push:
-    branches: [packaging/native-preview, 'release/lsp-*']
+    branches: [main, packaging/native-preview, 'release/lsp-*']
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -13,6 +13,7 @@ permissions:
   contents: read
 jobs:
   test:
+    if: github.ref != 'refs/heads/main' || contains(github.event.head_commit.message, '[publish-prerelease]')
     strategy:
       fail-fast: false
       matrix:
@@ -87,9 +88,11 @@ jobs:
   draft-prerelease:
     needs: release-bundle
     if: >-
-      startsWith(github.ref, 'refs/heads/release/lsp-') &&
-      ((github.event_name == 'workflow_dispatch' && inputs.draft_prerelease) ||
-       (github.event_name == 'push' && contains(github.event.head_commit.message, '[draft-prerelease]')))
+      (github.ref == 'refs/heads/main' && github.event_name == 'push' &&
+       contains(github.event.head_commit.message, '[publish-prerelease]')) ||
+      (startsWith(github.ref, 'refs/heads/release/lsp-') &&
+       ((github.event_name == 'workflow_dispatch' && inputs.draft_prerelease) ||
+        (github.event_name == 'push' && contains(github.event.head_commit.message, '[draft-prerelease]'))))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -101,18 +104,28 @@ jobs:
         with:
           name: fluora-lsp-native-release
           path: release-bundle
-      - name: Prepare the unpublished prerelease
+      - name: Prepare the prerelease
         env:
           GH_TOKEN: ${{ github.token }}
+          PUBLISH_PRERELEASE: ${{ github.ref == 'refs/heads/main' }}
         shell: bash
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#release/lsp-}"
+          if [[ "$PUBLISH_PRERELEASE" == "true" ]]; then
+            version="$(jq -er .version clients/vscode/package.json)"
+          else
+            version="${GITHUB_REF_NAME#release/lsp-}"
+          fi
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           notes="docs/releases/$version.md"
           test -s "$notes"
           tag="v$version"
           (cd release-bundle && sha256sum --strict -c SHA256SUMS-native.txt)
+          if [[ "$PUBLISH_PRERELEASE" == "true" ]]; then
+            # A public release can only be cut from the current merged main commit
+            main_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+            [[ "$GITHUB_SHA" == "$main_sha" ]]
+          fi
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" \
               --json isDraft,isPrerelease,targetCommitish > existing.json 2>/dev/null; then
             jq -e --arg sha "$GITHUB_SHA" '.isDraft and .isPrerelease and .targetCommitish == $sha' existing.json
@@ -120,6 +133,9 @@ jobs:
           else
             gh release create "$tag" release-bundle/* --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" --draft --prerelease --title "FluoraLSP $version" --notes-file "$notes"
+          fi
+          if [[ "$PUBLISH_PRERELEASE" == "true" ]]; then
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
           fi
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" \
             --json url,isDraft,isPrerelease,assets,targetCommitish --jq \

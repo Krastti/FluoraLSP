@@ -98,12 +98,14 @@ class Client:
         assert self.process.wait(timeout=3) == 0
 
 
-def initialize(client, encoding=None, *, related=False):
+def initialize(client, encoding=None, *, related=False, snippets=False):
     capabilities = {}
     if encoding:
         capabilities = {"general": {"positionEncodings": [encoding, "utf-16"]}}
     if related:
         capabilities["textDocument"] = {"publishDiagnostics": {"relatedInformation": True}}
+    if snippets:
+        capabilities.setdefault("textDocument", {})["completion"] = {"completionItem": {"snippetSupport": True}}
     request = message(
         "initialize", identifier="инициализация",
         params={"processId": None, "capabilities": capabilities},
@@ -118,7 +120,7 @@ def initialize(client, encoding=None, *, related=False):
     assert response["result"]["capabilities"] == {
         "positionEncoding": encoding or "utf-16",
         "textDocumentSync": {"openClose": True, "change": 1},
-        "completionProvider": {},
+        "completionProvider": {"triggerCharacters": ["."]},
         "hoverProvider": True,
         "definitionProvider": True,
         "documentFormattingProvider": True,
@@ -428,6 +430,73 @@ def context_and_semantics(client, directory, encoding):
     client.shutdown()
 
 
+def typing_features(client, directory, encoding):
+    initialize(client, encoding, snippets=True)
+    file = directory / "edit.flu"
+    uri = file.as_uri()
+    version = 0
+
+    def snapshot(text):
+        nonlocal version
+        version += 1
+        client.send(open_document(uri, version, text) if version == 1
+                    else change_document(uri, version, {"text": text}))
+        return client.expect_diagnostics(uri, version)
+
+    def complete(line, col):
+        return client.request("completion", {"textDocument": {"uri": uri},
+            "position": {"line": line, "character": col}})
+
+    for partial, keyword, inserted, valid in (
+        ("fu", "function", "function ${1:name}(${2:x}) ->\n\treturn ${3:0}\nend$0",
+         "function name(x) ->\n  return 0\nend"),
+        ("wh", "when", "when ${1:1 < 2}\n\t$0\nend", "when 1 < 2\n  print 0\nend"),
+        ("re", "repeat", "repeat while ${1:1 < 2}\n\t$0\nend", "repeat while 1 < 2\n  break\nend"),
+        ("fo", "for", "for ${1:i} in range(${2:10})\n\t$0\nend", "for i in range(10)\n  print i\nend"),
+    ):
+        snapshot(partial)
+        items = complete(0, 2)
+        assert {"label": keyword, "kind": 14} in items, items
+        snippets = [item for item in items if item.get("insertTextFormat") == 2]
+        assert len(snippets) == 1 and snippets[0]["filterText"] == keyword, items
+        assert snippets[0]["textEdit"] == {"newText": inserted, "range": {
+            "start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 2}}}, items
+        assert snapshot(valid) == [], valid
+
+    for text, col in [('print "fu"', 9), ('// fu', 5), ('print fu', 8), ('function f() -> 0 end', 8)]:
+        snapshot(text)
+        assert not any(item.get("insertTextFormat") == 2 for item in complete(0, col)), text
+
+    shape = "struct Point\n  x\n  y = 0\nend\n"
+    prefix = shape + "remember p = Point(2)\n"
+    snapshot(prefix + "print p.")
+    fields = complete(5, 8)
+    assert [(item["label"], item["kind"]) for item in fields] == [("x", 5), ("y", 5)], fields
+    assert fields[0]["textEdit"] == {"newText": "x", "range": {
+        "start": {"line": 5, "character": 8}, "end": {"line": 5, "character": 8}}}, fields
+    snapshot(prefix + "print p.xy")
+    fields = complete(5, 9)
+    assert [item["label"] for item in fields] == ["x"], fields
+    assert fields[0]["textEdit"]["range"]["end"] == {"line": 5, "character": 10}, fields
+    snapshot(prefix + 'print "я😀" + p.')
+    col = {"utf-8": 19, "utf-16": 16, "utf-32": 15}[encoding]
+    assert [item["label"] for item in complete(5, col)] == ["x", "y"]
+    for text in (shape + "print missing.", prefix + "print p.x.",
+                 prefix + "remember p = 1\nprint p.",
+                 prefix + "when 1 < 2\n  remember p = 1\nend\nprint p.",
+                 prefix + "print p.zz", prefix + "// p.", prefix + 'print "p."'):
+        lines = text.splitlines()
+        snapshot(text)
+        line = lines[-1]
+        assert complete(len(lines) - 1, len(line) - int(line.endswith('"'))) == [], text
+
+    snapshot(shape + "function f() ->\n  remember p = Point(2)\n  return p.\nend")
+    assert [item["label"] for item in complete(6, 11)] == ["x", "y"]
+    snapshot(prefix + "function f(p) ->\n  return p.\nend")
+    assert complete(6, 11) == []
+    client.shutdown()
+
+
 def invalid_header(client, _directory):
     client.send(b"Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}")
     client.expect_error(None, -32700)
@@ -477,6 +546,7 @@ if __name__ == "__main__":
     for encoding in ("utf-8", "utf-16", "utf-32"):
         run(command, lambda client, directory: editor_features(client, directory, encoding))
         run(command, lambda client, directory: context_and_semantics(client, directory, encoding))
+        run(command, lambda client, directory: typing_features(client, directory, encoding))
     run(command, invalid_header, framing_error=True)
     run(command, truncated_body, framing_error=True)
     run(command, exit_without_shutdown)

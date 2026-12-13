@@ -1,0 +1,14 @@
+{
+  "scopeName": "source.fluora",
+  "patterns": [
+    {
+      "name": "comment.line.double-slash.fluora",
+      "match": "//.*$"
+    },
+    {
+      "name": "string.quoted.double.fluora",
+      "begin": "\"",
+      "end": "\"|$"
+    }
+  ]
+}

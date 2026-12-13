@@ -74,6 +74,10 @@ final class SourceText {
     return lines.get(line).start();
   }
 
+  int lineEnd(int line) {
+    return lines.get(line).end();
+  }
+
   boolean preservesStructure(String formatted) {
     return NativeAnalyzer.preservesStructure(utf8, formatted.getBytes(StandardCharsets.UTF_8), false);
   }
